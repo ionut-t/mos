@@ -2,7 +2,7 @@ name: Bark
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, labeled]
 
 jobs:
   pr-description:
@@ -15,11 +15,8 @@ jobs:
     steps:
       - uses: ionut-t/bark/.github/actions/bark-pr-description@main
         with:
-          bark-version: latest
-          provider: ${{ vars.BARK_PROVIDER }}
           api-key: ${{ secrets.BARK_API_KEY }}
-          model: ${{ vars.BARK_MODEL }}
-          max-diff-lines: ${{ vars.BARK_MAX_DIFF_LINES }}
+          model: ${{ vars.BARK_DESCRIPTION_MODEL }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
   review:
@@ -28,17 +25,24 @@ jobs:
     if: "always() && (needs.pr-description.result == 'skipped' || (needs.pr-description.result == 'success' && github.event.action == 'opened'))"
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       pull-requests: write
     steps:
-      - uses: ionut-t/bark/.github/actions/bark-review@main
+      - uses: ionut-t/bark/.github/actions/bark-pr-description@main
         with:
-          bark-version: latest
-          provider: ${{ vars.BARK_PROVIDER }}
           api-key: ${{ secrets.BARK_API_KEY }}
           model: ${{ vars.BARK_MODEL }}
-          reviewer: ${{ vars.BARK_REVIEWER }}
-          max-diff-lines: ${{ vars.BARK_MAX_DIFF_LINES }}
-          with-context: ${{ vars.BARK_WITH_CONTEXT }}
+          inline-comments: true
           with-description: ${{ needs.pr-description.result == 'success' }}
+          fail-on: high
+          approve: true
+          full-review: "${{ github.event.label.name == 'bark: full review' }}"
           github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Remove review label
+        if: always() && github.event.action == 'labeled'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          LABEL: ${{ github.event.label.name }}
+        run: gh pr edit "$PR_NUMBER" --repo "$REPO" --remove-label "$LABEL" || true
