@@ -110,6 +110,10 @@ fn check(config_path: &std::path::Path) -> Result<()> {
     // Each module as a header with its deps by short name underneath.
     // A dep shared by several modules shows in each of their rows.
     let mut rows: Vec<(&str, Vec<(String, bool)>)> = vec![];
+    // For the summary, every dep keyed by backend and full package name,
+    // so distinct packages that share a short name are counted apart and
+    // a dep shared by several modules is counted once.
+    let mut unique: std::collections::BTreeMap<String, bool> = Default::default();
     for module_name in &ctx.config.profiles[&ctx.profile_name].modules {
         let Some(deps) = ctx
             .config
@@ -122,22 +126,46 @@ fn check(config_path: &std::path::Path) -> Result<()> {
 
         let c = CollectedDeps::from_deps(deps, ctx.pkg_manager.as_ref());
         let mut row = vec![];
+        let mut add = |key: String, name: &str, ok: bool| {
+            *unique.entry(key).or_insert(true) &= ok;
+            row.push((name.to_string(), ok));
+        };
         for dep in &c.apt {
             let name = dep.short_name();
-            row.push((name.to_string(), apt_cache.is_installed(name)));
+            add(
+                format!("apt:{}", dep.pkg()),
+                name,
+                apt_cache.is_installed(name),
+            );
         }
         for dep in &c.brew {
             let name = dep.short_name();
-            row.push((name.to_string(), brew_cache.is_installed(name)));
+            add(
+                format!("brew:{}", dep.install_name()),
+                name,
+                brew_cache.is_installed(name),
+            );
         }
         for dep in &c.script {
-            row.push((dep.name.clone(), deps::script::is_installed(dep)));
+            add(
+                format!("script:{}", dep.name),
+                &dep.name,
+                deps::script::is_installed(dep),
+            );
         }
         for dep in &c.cargo {
-            row.push((dep.bin().to_string(), deps::cargo::is_installed(dep.bin())));
+            add(
+                format!("cargo:{}", dep.pkg()),
+                dep.bin(),
+                deps::cargo::is_installed(dep.bin()),
+            );
         }
         for dep in &c.go {
-            row.push((dep.bin().to_string(), deps::go::is_installed(dep.bin())));
+            add(
+                format!("go:{}", dep.pkg()),
+                dep.bin(),
+                deps::go::is_installed(dep.bin()),
+            );
         }
 
         // Same name from two backends (e.g. a brew package plus a setup
@@ -155,13 +183,6 @@ fn check(config_path: &std::path::Path) -> Result<()> {
         }
     }
 
-    // Count each dep once, even when several modules share it.
-    let mut unique: std::collections::BTreeMap<&str, bool> = Default::default();
-    for (_, row) in &rows {
-        for (name, ok) in row {
-            *unique.entry(name.as_str()).or_insert(true) &= *ok;
-        }
-    }
     let total = unique.len();
     let missing = unique.values().filter(|ok| !**ok).count();
 
