@@ -21,6 +21,19 @@ pub struct CollectedDeps {
 }
 
 impl CollectedDeps {
+    /// Deps of a single module, resolved for the host's package manager.
+    pub fn from_deps(deps: &Deps, pkg_manager: Option<&PackageManager>) -> Self {
+        let mut collected = CollectedDeps {
+            apt: vec![],
+            brew: vec![],
+            cargo: vec![],
+            go: vec![],
+            script: vec![],
+        };
+        collect(&mut collected, deps, pkg_manager);
+        collected
+    }
+
     pub fn from_profile(
         config: &Config,
         profile_name: &str,
