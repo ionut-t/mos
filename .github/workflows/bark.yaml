@@ -28,7 +28,7 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - uses: ionut-t/bark/.github/actions/bark-pr-description@main
+      - uses: ionut-t/bark/.github/actions/bark-review@main
         with:
           api-key: ${{ secrets.BARK_API_KEY }}
           model: ${{ vars.BARK_MODEL }}
