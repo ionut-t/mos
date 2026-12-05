@@ -34,7 +34,13 @@ impl DepsCommand {
     }
 }
 
-fn collect(config_path: &std::path::Path) -> Result<(CollectedDeps, String)> {
+struct Context {
+    config: Config,
+    profile_name: String,
+    pkg_manager: Option<host::PackageManager>,
+}
+
+fn load_context(config_path: &std::path::Path) -> Result<Context> {
     let config = Config::load(config_path)?;
     let state = State::load()?;
 
@@ -54,11 +60,21 @@ fn collect(config_path: &std::path::Path) -> Result<(CollectedDeps, String)> {
     let pkg_manager = config
         .hosts
         .get(&host::detect_hostname())
-        .and_then(|h| h.package_manager.as_ref());
+        .and_then(|h| h.package_manager.clone());
 
-    let collected = CollectedDeps::from_profile(&config, &profile_name, pkg_manager);
+    Ok(Context {
+        config,
+        profile_name,
+        pkg_manager,
+    })
+}
 
-    Ok((collected, profile_name))
+fn collect(config_path: &std::path::Path) -> Result<(CollectedDeps, String)> {
+    let ctx = load_context(config_path)?;
+    let collected =
+        CollectedDeps::from_profile(&ctx.config, &ctx.profile_name, ctx.pkg_manager.as_ref());
+
+    Ok((collected, ctx.profile_name))
 }
 
 fn run_step(
@@ -80,62 +96,178 @@ fn run_step(
     }
 }
 
-fn check_line(tag: &str, name: &str, ok: bool) {
-    if ok {
-        println!("  {} [{}] {}", "✓".green(), tag, name);
-    } else {
-        println!("  {} [{}] {} {}", "✗".red(), tag, name, "missing".red());
-    }
-}
-
 fn check(config_path: &std::path::Path) -> Result<()> {
-    let (collected, profile_name) = collect(config_path)?;
+    let ctx = load_context(config_path)?;
 
     ui::step(format!(
         "Checking dependencies for profile '{}'...",
-        profile_name
+        ctx.profile_name
     ));
-    println!();
 
     let apt_cache = deps::apt::InstalledCache::load();
     let brew_cache = deps::brew::InstalledCache::load();
-    let mut all_ok = true;
 
-    for dep in &collected.apt {
-        let ok = apt_cache.is_installed(dep.short_name());
-        check_line("apt", dep.pkg(), ok);
-        all_ok &= ok;
+    // Each module as a header with its deps by short name underneath.
+    // A dep shared by several modules shows in each of their rows.
+    let mut rows: Vec<(&str, Vec<(String, bool)>)> = vec![];
+    // For the summary, every dep keyed by backend and full package name,
+    // so distinct packages that share a short name are counted apart and
+    // a dep shared by several modules is counted once.
+    let mut unique: std::collections::BTreeMap<String, bool> = Default::default();
+    for module_name in &ctx.config.profiles[&ctx.profile_name].modules {
+        let Some(deps) = ctx
+            .config
+            .modules
+            .get(module_name)
+            .and_then(|m| m.deps.as_ref())
+        else {
+            continue;
+        };
+
+        let c = CollectedDeps::from_deps(deps, ctx.pkg_manager.as_ref());
+        let mut row = vec![];
+        let mut add = |key: String, name: &str, ok: bool| {
+            *unique.entry(key).or_insert(true) &= ok;
+            row.push((name.to_string(), ok));
+        };
+        for dep in &c.apt {
+            let name = dep.short_name();
+            add(
+                format!("apt:{}", dep.pkg()),
+                name,
+                apt_cache.is_installed(name),
+            );
+        }
+        for dep in &c.brew {
+            let name = dep.short_name();
+            add(
+                format!("brew:{}", dep.install_name()),
+                name,
+                brew_cache.is_installed(name),
+            );
+        }
+        for dep in &c.script {
+            add(
+                format!("script:{}", dep.name),
+                &dep.name,
+                deps::script::is_installed(dep),
+            );
+        }
+        for dep in &c.cargo {
+            add(
+                format!("cargo:{}", dep.pkg()),
+                dep.bin(),
+                deps::cargo::is_installed(dep.bin()),
+            );
+        }
+        for dep in &c.go {
+            add(
+                format!("go:{}", dep.pkg()),
+                dep.bin(),
+                deps::go::is_installed(dep.bin()),
+            );
+        }
+
+        // Same name from two backends (e.g. a brew package plus a setup
+        // script) collapses into one entry that's only ok if both are.
+        let mut merged: Vec<(String, bool)> = vec![];
+        for (name, ok) in row {
+            match merged.iter_mut().find(|(n, _)| *n == name) {
+                Some((_, merged_ok)) => *merged_ok &= ok,
+                None => merged.push((name, ok)),
+            }
+        }
+
+        if !merged.is_empty() {
+            rows.push((module_name, merged));
+        }
     }
 
-    for dep in &collected.brew {
-        let ok = brew_cache.is_installed(dep.short_name());
-        check_line("brew", dep.pkg(), ok);
-        all_ok &= ok;
-    }
+    let total = unique.len();
+    let missing = unique.values().filter(|ok| !**ok).count();
 
-    for dep in &collected.script {
-        let ok = deps::script::is_installed(dep);
-        check_line("script", &dep.name, ok);
-        all_ok &= ok;
-    }
+    println!();
 
-    for dep in &collected.cargo {
-        let ok = deps::cargo::is_installed(dep.bin());
-        check_line("cargo", dep.pkg(), ok);
-        all_ok &= ok;
-    }
+    // One line per module: a status mark, the module name padded to a
+    // column, then its deps (dimmed when installed, red when missing).
+    // A module whose only dep shares its name shows no dep list.
+    // Long dep lists wrap and stay aligned under the deps column.
+    const MAX_WIDTH: usize = 80;
+    let name_width = rows
+        .iter()
+        .map(|(m, _)| m.chars().count())
+        .max()
+        .unwrap_or(0);
+    let deps_col = 4 + name_width + 2; // "  ✓ " + name + gap
+    let pad = " ".repeat(deps_col);
 
-    for dep in &collected.go {
-        let ok = deps::go::is_installed(dep.bin());
-        check_line("go", dep.pkg(), ok);
-        all_ok &= ok;
+    for (module_name, row) in &rows {
+        let module_ok = row.iter().all(|(_, ok)| *ok);
+        let mark = if module_ok {
+            "✓".green()
+        } else {
+            "✗".red()
+        };
+        let title = format!("{:<width$}", module_name, width = name_width);
+        let title = if module_ok {
+            title.normal()
+        } else {
+            title.red()
+        };
+
+        let trivial = row.len() == 1 && row[0].0 == **module_name;
+        if trivial {
+            let name = if module_ok {
+                module_name.normal()
+            } else {
+                module_name.red()
+            };
+            println!("  {} {}", mark, name);
+            continue;
+        }
+
+        let mut lines: Vec<String> = vec![];
+        let mut line = String::new();
+        let mut line_width = 0;
+        for (name, ok) in row {
+            let (entry, entry_width) = if *ok {
+                (name.dimmed().to_string(), name.chars().count())
+            } else {
+                (
+                    format!("{} {}", "✗".red(), name.red()),
+                    name.chars().count() + 2,
+                )
+            };
+
+            if line_width > 0 && deps_col + line_width + 2 + entry_width > MAX_WIDTH {
+                lines.push(std::mem::take(&mut line));
+                line_width = 0;
+            }
+            if line_width > 0 {
+                line.push_str("  ");
+                line_width += 2;
+            }
+            line.push_str(&entry);
+            line_width += entry_width;
+        }
+        lines.push(line);
+
+        println!("  {} {}  {}", mark, title, lines[0]);
+        for l in &lines[1..] {
+            println!("{}{}", pad, l);
+        }
     }
 
     println!();
-    if all_ok {
-        ui::success("All dependencies satisfied.");
+    if missing == 0 {
+        ui::success(format!("{}/{} installed", total, total));
     } else {
-        ui::warn("Run `mos deps install` to install missing dependencies.");
+        ui::warn(format!(
+            "{}/{} installed · {} missing - run `mos deps install`",
+            total - missing,
+            total,
+            missing
+        ));
     }
 
     Ok(())
