@@ -55,15 +55,11 @@ impl ListCommand {
             return Ok(());
         }
 
-        for (name, profile) in &config.profiles {
+        for name in config.profiles.keys() {
             let active = state.active_profile.as_deref() == Some(name);
+            let module_count = config.resolve_profile_modules(name)?.len();
 
-            println!(
-                "{} {} ({} modules)",
-                ui::bullet(active),
-                name,
-                profile.modules.len()
-            );
+            println!("{} {} ({} modules)", ui::bullet(active), name, module_count);
         }
 
         Ok(())
@@ -91,15 +87,18 @@ impl SwitchCommand {
             return Ok(());
         }
 
+        let os = host::detect_os();
+
         // Unlink current profile
         if let Some(ref current_profile_name) = state.active_profile
-            && let Some(profile) = config.profiles.get(current_profile_name)
+            && config.profiles.contains_key(current_profile_name)
         {
+            let current_modules = config.resolve_profile_modules(current_profile_name)?;
             ui::step(format!(
                 "Unlinking current profile '{}'...",
                 current_profile_name
             ));
-            for module_name in &profile.modules {
+            for module_name in &current_modules {
                 if state.links.contains_key(module_name) {
                     linker::unlink_module(&mut state, module_name)?;
                 }
@@ -107,12 +106,8 @@ impl SwitchCommand {
         }
 
         // Link new profile
-        let profile = &config.profiles[&self.name];
-        // Collected up front: the filter borrows `state.links` immutably, which
-        // would otherwise conflict with the `&mut state` passed to link_module
-        // below for the lifetime of the loop.
-        let to_link: Vec<&String> = profile
-            .modules
+        let new_modules = config.resolve_profile_modules_for_os(&self.name, &os)?;
+        let to_link: Vec<&String> = new_modules
             .iter()
             .filter(|m| !state.links.contains_key(*m))
             .collect();
@@ -158,18 +153,14 @@ impl CreateCommand {
             .allow_empty(true)
             .interact_text()?;
 
-        // Collect available modules, pre-selecting from --from profile if given
-        let mut module_names: Vec<&String> = config.modules.keys().collect();
-        module_names.sort();
+        // Collect available modules (declared + base/), pre-selecting from --from profile if given
+        let module_names = config.all_module_names()?;
 
         let preselected: Vec<bool> = if let Some(ref from) = self.from {
-            let from_profile = config
-                .profiles
-                .get(from)
-                .ok_or_else(|| eyre!("profile '{}' not found", from))?;
+            let from_modules = config.resolve_profile_modules(from)?;
             module_names
                 .iter()
-                .map(|m| from_profile.modules.contains(m))
+                .map(|m| from_modules.contains(m))
                 .collect()
         } else {
             vec![false; module_names.len()]
@@ -203,6 +194,9 @@ impl CreateCommand {
         }
         profile_table["modules"] = Item::Value(modules_array.into());
 
+        if !doc.contains_key("profiles") {
+            doc["profiles"] = Item::Table(Table::new());
+        }
         doc["profiles"][&self.name] = Item::Table(profile_table);
 
         std::fs::write(config_path, doc.to_string())
@@ -236,15 +230,14 @@ impl OverrideCommand {
             .as_deref()
             .ok_or_else(|| eyre!("no active profile — run `mos profile switch <name>` first"))?;
 
-        if !config.modules.contains_key(&self.module) {
-            eyre::bail!("module '{}' does not exist", self.module);
+        if !config.has_module(&self.module)? {
+            eyre::bail!(
+                "module '{}' not found in config or dotfiles layers",
+                self.module
+            );
         }
 
-        let module = &config.modules[&self.module];
-        let source = module
-            .source
-            .as_deref()
-            .ok_or_else(|| eyre!("module '{}' has no source — it is deps-only", self.module))?;
+        let source = config.effective_source(&self.module);
         let dotfiles_dir = config.dotfiles_dir()?;
 
         let base_source = dotfiles_dir.join("base").join(source);
@@ -321,6 +314,20 @@ impl RemoveCommand {
             );
         }
 
+        let dependents: Vec<&str> = config
+            .profiles
+            .iter()
+            .filter(|(_, p)| p.extends.as_deref() == Some(&name))
+            .map(|(n, _)| n.as_str())
+            .collect();
+        if !dependents.is_empty() {
+            eyre::bail!(
+                "cannot remove profile '{}' — extended by: {}",
+                name,
+                dependents.join(", ")
+            );
+        }
+
         let prompt = if self.purge {
             format!(
                 "Remove profile '{}' and delete its dotfiles directory?",
@@ -346,7 +353,7 @@ impl RemoveCommand {
 
         doc["profiles"]
             .as_table_mut()
-            .ok_or_else(|| eyre!("profiles is not a table"))?
+            .ok_or_else(|| eyre!("no [profiles] table found in mos.toml"))?
             .remove(&name);
 
         std::fs::write(config_path, doc.to_string())

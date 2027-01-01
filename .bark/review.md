@@ -3,8 +3,8 @@
 `mos` is a single-binary Rust CLI (edition 2024) that manages dotfiles through a
 three-layer overlay (`base` < `profiles/<name>` < `hosts/<hostname>`). It creates
 symlinks into the user's home directory, backs up files it displaces, records what
-it did in `state.toml`, shells out to `git`, `brew`/`apt`/`cargo`/`go`, and rewrites
-the user's `mos.toml` and `.gitignore`.
+it did in `state.toml`, shells out to `git`, `brew`/`apt` and the user's own `sh -c`
+commands, and rewrites the user's `mos.toml` and `.gitignore`.
 
 Every operation touches files the user cannot afford to lose. Prioritise
 destructive-filesystem and state-consistency findings above everything else.
@@ -79,7 +79,7 @@ raise findings about those.
 
 - Flag command arguments built by splitting a string on whitespace — `commit_cmd`
   already does this and breaks on quoted arguments; do not extend the pattern
-- Flag interpolation of config or user values into `sh -c` strings (`deps::script`)
+- Flag interpolation of config or user values into `sh -c` strings (`deps::cmd`)
   without noting the injection surface
 - Flag `Command` invocations whose non-zero exit status is not checked, or whose
   stderr is discarded when it is the only clue to the failure
@@ -110,13 +110,11 @@ raise findings about those.
 - Flag macOS-only or Linux-only assumptions that are not behind `cfg` or a
   `PackageManager` check — brew paths, apt availability, `hostname` output
 - Flag package resolution that adds a dependency to both `brew` and `apt` when only
-  one manager is present, or silently drops a package when a `PackageDep::Platform`
+  one manager is present, or silently drops a package when a `Dep::Platform`
   entry omits the current platform
-- Flag missing deduplication for newly collected dependency kinds (`cargo`, `go`,
-  and `script` are still not deduplicated in `CollectedDeps::from_profile`)
-- Flag binary-name vs package-name confusion — `is_installed` checks the binary
-  (`which`), install takes the package; `GoDep::bin()` / `CargoDep::bin()` exist for
-  this reason
+- Flag name confusion in installed checks — brew and apt entries are looked up by
+  package name (`brew::short_name` for tap entries), while a command dependency
+  without `check` is looked up as a binary on `PATH`
 
 ## Error handling
 
@@ -141,8 +139,7 @@ raise findings about those.
 - Flag `if let` chains and let-else that could replace nested matching — the
   codebase already uses edition-2024 `let` chains
 - Flag pure logic (overlay precedence, dependency resolution, gitignore
-  reconciliation, `GoDep::bin()` parsing) that is entangled with I/O and so cannot
-  be tested; there are few tests so far, so extractability matters
+  reconciliation) that is entangled with I/O and so cannot be tested
 
 ## CLI surface and docs
 
@@ -150,12 +147,10 @@ raise findings about those.
   unclear — those comments are the user-facing help text
 - Flag `println!` output that departs from existing shape: two-space indent for
   per-item lines, `Module '<name>':` headers, `target -> source [layer]` for links
-- Flag new `mos.toml` keys, commands, or dependency backends not reflected in
-  `README.md` (including the backend table) and in `init::generate_starter_config`
+- Flag new `mos.toml` keys, commands, or dependency forms not reflected in
+  `README.md` (including the dependency forms table) and in `init::generate_starter_config`
 - Flag output written to stdout that should be stderr, and failures that print a
   message but still exit zero
-- Flag remnants of the project's former name — `init` still creates a `.dotm`
-  directory; new code should use `mos` consistently
 
 ## Style
 

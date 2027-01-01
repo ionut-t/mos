@@ -5,7 +5,10 @@ use color_eyre::eyre::{Result, eyre};
 use dialoguer::{Input, theme::ColorfulTheme};
 
 use crate::{
-    config::{Config, host::detect_hostname},
+    config::{
+        Config,
+        host::{detect_hostname, detect_os},
+    },
     linker,
     state::State,
     ui,
@@ -60,13 +63,11 @@ fn pull(config: &Config, dotfiles_dir: &Path, mut state: State) -> Result<()> {
         }
     };
 
-    let profile = config
-        .profiles
-        .get(&profile_name)
-        .ok_or_else(|| eyre!("profile '{}' not found in config", profile_name))?;
+    let os = detect_os();
+    let modules = config.resolve_profile_modules_for_os(&profile_name, &os)?;
 
     ui::step(format!("Re-linking profile '{}'...", profile_name));
-    for module_name in &profile.modules {
+    for module_name in &modules {
         linker::link_module(
             config,
             &mut state,
@@ -154,14 +155,12 @@ fn reconcile_gitignore(dotfiles_dir: &Path, config: &Config) -> Result<()> {
         } else {
             lines.retain(|l| l != &profile_pattern);
 
-            for module_name in &profile.modules {
-                let Some(module) = config.modules.get(module_name) else {
+            let modules = config.resolve_profile_modules(profile_name)?;
+            for module_name in &modules {
+                let source = config.effective_source(module_name);
+                let Some(seg) = source.split('/').next().filter(|s| !s.is_empty()) else {
                     continue;
                 };
-                let Some(ref source) = module.source else {
-                    continue;
-                };
-                let seg = source.split('/').next().unwrap_or(source.as_str());
                 let pattern = format!("profiles/{}/{}/", profile_name, seg);
 
                 if profile.untracked.contains(module_name) {
@@ -179,11 +178,11 @@ fn reconcile_gitignore(dotfiles_dir: &Path, config: &Config) -> Result<()> {
         }
     }
 
-    for module in config.modules.values() {
-        let Some(ref source) = module.source else {
+    for (module_name, module) in &config.modules {
+        let source = config.effective_source(module_name);
+        let Some(seg) = source.split('/').next().filter(|s| !s.is_empty()) else {
             continue;
         };
-        let seg = source.split('/').next().unwrap_or(source.as_str());
 
         if !module.tracked {
             for pattern in &[

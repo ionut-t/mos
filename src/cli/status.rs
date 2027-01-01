@@ -2,7 +2,7 @@ use std::path::Path;
 
 use crate::{
     config::{
-        Config,
+        Config, Module,
         host::{detect_hostname, detect_os},
     },
     state::{self, State, diff::check_all_drift},
@@ -35,13 +35,9 @@ impl StatusCommand {
 
         // Determine modules to show
         let profile_modules: Vec<String> = if let Some(ref profile_name) = state.active_profile {
-            config
-                .profiles
-                .get(profile_name)
-                .map(|p| p.modules.clone())
-                .unwrap_or_default()
+            config.resolve_profile_modules_for_os(profile_name, &os)?
         } else {
-            config.modules.keys().cloned().collect()
+            config.all_module_names()?
         };
 
         if profile_modules.is_empty() {
@@ -96,7 +92,8 @@ impl StatusCommand {
                 let deps_only = config
                     .modules
                     .get(module_name)
-                    .is_some_and(|m| m.source.is_none());
+                    .is_some_and(Module::is_deps_only)
+                    && !config.module_exists_in_layers(module_name)?;
                 let note = if deps_only { " (deps only)" } else { "" };
                 println!(
                     "  {} {}",

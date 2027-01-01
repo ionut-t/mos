@@ -22,15 +22,11 @@ pub fn resolve_files(
     profile_name: Option<&str>,
     hostname: &str,
 ) -> Result<Vec<ResolvedFile>> {
-    let module = &config.modules[module_name];
-
-    let (source, target) = match (&module.source, &module.target) {
-        (Some(s), Some(t)) => (s, t),
-        _ => return Ok(vec![]), // deps-only module, nothing to link
-    };
+    let source = config.effective_source(module_name);
+    let target = config.effective_target(module_name);
 
     let dotfiles_dir = config.dotfiles_dir()?;
-    let target_base = expand_path(target)?;
+    let target_base = expand_path(&target)?;
 
     let base_source = dotfiles_dir.join("base").join(source);
     let profile_source = profile_name.map(|p| dotfiles_dir.join("profiles").join(p).join(source));
@@ -86,11 +82,10 @@ fn resolve_file_mapping(
 ) -> Result<Vec<ResolvedFile>> {
     // Host > profile > base
     if host_source.is_file() {
-        let layer = "host".to_string();
         return Ok(vec![ResolvedFile {
             source: host_source.to_path_buf(),
             target: target.to_path_buf(),
-            layer,
+            layer: "host".to_string(),
         }]);
     }
 
@@ -140,4 +135,75 @@ fn collect_layer_files(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("mos-overlay-test-{}-{}", label, std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn write_file(path: &Path, content: &str) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(path, content).unwrap();
+    }
+
+    #[test]
+    fn resolves_implicit_xdg_module() {
+        let dir = temp_dir("xdg");
+        write_file(&dir.join("base/nvim/init.lua"), "-- init");
+
+        let cfg = Config::load_from_str("", dir.clone()).unwrap();
+        let files = resolve_files(&cfg, "nvim", None, "mac").unwrap();
+
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].source, dir.join("base/nvim/init.lua"));
+        assert_eq!(
+            files[0].target,
+            expand_path("~/.config/nvim/init.lua").unwrap()
+        );
+        assert_eq!(files[0].layer, "base");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolves_explicit_file_mapping_and_precedence() {
+        let dir = temp_dir("precedence");
+        write_file(&dir.join("base/zsh/.zshrc"), "base");
+        write_file(&dir.join("profiles/work/zsh/.zshrc"), "profile");
+        write_file(&dir.join("hosts/mac/zsh/.zshrc"), "host");
+
+        let cfg = Config::load_from_str(
+            r#"
+[modules.zsh]
+source = "zsh/.zshrc"
+target = "~/.zshrc"
+"#,
+            dir.clone(),
+        )
+        .unwrap();
+
+        let from_host = resolve_files(&cfg, "zsh", Some("work"), "mac").unwrap();
+        assert_eq!(from_host[0].layer, "host");
+        assert_eq!(from_host[0].source, dir.join("hosts/mac/zsh/.zshrc"));
+
+        let from_profile = resolve_files(&cfg, "zsh", Some("work"), "linux").unwrap();
+        assert_eq!(from_profile[0].layer, "profile");
+        assert_eq!(from_profile[0].source, dir.join("profiles/work/zsh/.zshrc"));
+
+        let from_base = resolve_files(&cfg, "zsh", Some("home"), "linux").unwrap();
+        assert_eq!(from_base[0].layer, "base");
+        assert_eq!(from_base[0].source, dir.join("base/zsh/.zshrc"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

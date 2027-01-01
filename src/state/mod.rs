@@ -16,8 +16,6 @@ pub struct State {
     pub links: HashMap<String, LinkState>,
     #[serde(default)]
     pub backups: HashMap<String, String>,
-    #[serde(default)]
-    pub deps_installed: InstalledDeps,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -32,18 +30,6 @@ pub struct LinkState {
 pub struct LinkedFile {
     pub source: PathBuf,
     pub target: PathBuf,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct InstalledDeps {
-    #[serde(default)]
-    pub brew: Vec<String>,
-    #[serde(default)]
-    pub apt: Vec<String>,
-    #[serde(default)]
-    pub go: Vec<String>,
-    #[serde(default)]
-    pub cargo: Vec<String>,
 }
 
 impl State {
@@ -78,5 +64,32 @@ impl State {
         std::fs::write(&path, content)
             .map_err(|e| eyre!("failed to write state to {}: {}", path.display(), e))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deserializes_legacy_state_with_deps_installed() {
+        let legacy = r#"
+hostname = "mac.local"
+os = "macos"
+active_profile = "home"
+
+[links]
+
+[backups]
+
+[deps_installed]
+brew = ["git"]
+apt = []
+go = []
+cargo = []
+"#;
+        let state: State = toml::from_str(legacy).unwrap();
+        assert_eq!(state.hostname, "mac.local");
+        assert_eq!(state.active_profile.as_deref(), Some("home"));
     }
 }

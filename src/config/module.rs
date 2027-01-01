@@ -1,158 +1,70 @@
-use std::collections::HashMap;
-
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Module {
     pub source: Option<String>,
     pub target: Option<String>,
+    pub os: Option<String>,
     #[serde(default = "default_true")]
     pub tracked: bool,
-    pub deps: Option<Deps>,
-    pub files: Option<HashMap<String, FileConfig>>,
+    #[serde(default)]
+    pub deps: Vec<Dep>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Deps {
-    pub packages: Option<Vec<PackageDep>>,
-    pub brew: Option<Vec<BrewDep>>,
-    pub apt: Option<Vec<BrewDep>>,
-    pub go: Option<Vec<GoDep>>,
-    pub cargo: Option<Vec<CargoDep>>,
-    pub script: Option<Vec<ScriptDep>>,
+impl Module {
+    pub fn matches_os(&self, os: &str) -> bool {
+        self.os.as_deref().is_none_or(|o| o == os)
+    }
+
+    /// Declares dependencies but no files of its own.
+    pub fn is_deps_only(&self) -> bool {
+        self.source.is_none() && self.target.is_none() && !self.deps.is_empty()
+    }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// A dependency entry in a module's or profile's `deps` list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum PackageDep {
+pub enum Dep {
+    /// Package name installed via the host's package manager (or a
+    /// fully-qualified Homebrew tap like `nikitabobko/tap/aerospace`).
     Simple(String),
-    Platform {
-        brew: Option<String>,
-        apt: Option<String>,
-    },
+    /// Custom shell command dependency.
+    Command(CommandDep),
+    /// Package with different names (or availability) across managers.
+    Platform(PlatformDep),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum BrewDep {
-    Simple(String),
-    Named {
-        pkg: String,
-        bin: Option<String>,
-        /// Third-party tap the package comes from, e.g. `felixkratz/formulae`.
-        /// Homebrew refuses to load formulae from taps that aren't trusted,
-        /// so mos taps and trusts it before installing.
-        tap: Option<String>,
-    },
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PlatformDep {
+    pub brew: Option<String>,
+    pub apt: Option<String>,
 }
 
-impl BrewDep {
-    pub fn pkg(&self) -> &str {
-        match self {
-            Self::Simple(s) => s,
-            Self::Named { pkg, .. } => pkg,
-        }
-    }
-
-    /// Name as reported by `brew list` / `apt list`: the last segment of a
-    /// fully-qualified name like `felixkratz/formulae/borders`.
-    pub fn short_name(&self) -> &str {
-        let pkg = self.pkg();
-        pkg.rsplit('/').next().unwrap_or(pkg)
-    }
-
-    /// Tap to trust before installing: the explicit `tap` field, or the
-    /// `user/repo` prefix of a fully-qualified name.
-    pub fn tap(&self) -> Option<&str> {
-        if let Self::Named { tap: Some(tap), .. } = self {
-            return Some(tap);
-        }
-        let pkg = self.pkg();
-        let (tap, _) = pkg.rsplit_once('/')?;
-        tap.contains('/').then_some(tap)
-    }
-
-    /// Name to pass to `brew install`: fully-qualified when a tap is known,
-    /// so Homebrew can't resolve it to a same-named formula elsewhere.
-    pub fn install_name(&self) -> String {
-        match self.tap() {
-            Some(tap) => format!("{}/{}", tap, self.short_name()),
-            None => self.pkg().to_string(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum GoDep {
-    Simple(String),
-    Named { pkg: String, bin: String },
-}
-
-impl GoDep {
-    pub fn pkg(&self) -> &str {
-        match self {
-            Self::Simple(s) => s,
-            Self::Named { pkg, .. } => pkg,
-        }
-    }
-    pub fn bin(&self) -> &str {
-        match self {
-            Self::Simple(s) => {
-                // Strip @version suffix first, then take the last path segment
-                // Handle versioned paths like github.com/user/repo/v2@latest → repo
-                let without_version = s.split('@').next().unwrap_or(s);
-                let last = without_version
-                    .split('/')
-                    .next_back()
-                    .unwrap_or(without_version);
-                // If last segment looks like a major version (v2, v3...), take the one before it
-                if last.starts_with('v') && last[1..].parse::<u32>().is_ok() {
-                    without_version.split('/').rev().nth(1).unwrap_or(last)
-                } else {
-                    last
-                }
-            }
-            Self::Named { bin, .. } => bin,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum CargoDep {
-    Simple(String),
-    Named { pkg: String, bin: String },
-}
-
-impl CargoDep {
-    pub fn pkg(&self) -> &str {
-        match self {
-            Self::Simple(s) => s,
-            Self::Named { pkg, .. } => pkg,
-        }
-    }
-    pub fn bin(&self) -> &str {
-        match self {
-            Self::Simple(s) => s,
-            Self::Named { bin, .. } => bin,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ScriptDep {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandDep {
     pub name: String,
-    pub cmd: String,
+    pub install: String,
     /// Shell command that exits 0 when the dependency is installed.
     /// Defaults to checking `name` is on `PATH`.
     pub check: Option<String>,
+    /// Shell command to upgrade the dependency.
+    /// Defaults to `install` when omitted.
+    pub upgrade: Option<String>,
+    pub os: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FileConfig {
-    #[serde(default = "default_true")]
-    pub tracked: bool,
+impl CommandDep {
+    pub fn upgrade_cmd(&self) -> &str {
+        self.upgrade.as_deref().unwrap_or(&self.install)
+    }
+
+    pub fn matches_os(&self, os: &str) -> bool {
+        self.os.as_deref().is_none_or(|o| o == os)
+    }
 }
 
 fn default_true() -> bool {
@@ -163,49 +75,96 @@ fn default_true() -> bool {
 mod tests {
     use super::*;
 
-    fn named(pkg: &str, tap: Option<&str>) -> BrewDep {
-        BrewDep::Named {
-            pkg: pkg.into(),
-            bin: None,
-            tap: tap.map(Into::into),
-        }
-    }
-
     #[test]
-    fn brew_dep_plain_name() {
-        let dep = BrewDep::Simple("ripgrep".into());
-        assert_eq!(dep.short_name(), "ripgrep");
-        assert_eq!(dep.tap(), None);
-        assert_eq!(dep.install_name(), "ripgrep");
-    }
-
-    #[test]
-    fn brew_dep_explicit_tap() {
-        let dep = named("borders", Some("felixkratz/formulae"));
-        assert_eq!(dep.short_name(), "borders");
-        assert_eq!(dep.tap(), Some("felixkratz/formulae"));
-        assert_eq!(dep.install_name(), "felixkratz/formulae/borders");
-    }
-
-    #[test]
-    fn brew_dep_fully_qualified_name() {
-        let dep = BrewDep::Simple("felixkratz/formulae/borders".into());
-        assert_eq!(dep.short_name(), "borders");
-        assert_eq!(dep.tap(), Some("felixkratz/formulae"));
-        assert_eq!(dep.install_name(), "felixkratz/formulae/borders");
-    }
-
-    #[test]
-    fn brew_dep_parses_from_toml() {
+    fn parses_all_dep_variants() {
         #[derive(Deserialize)]
-        struct W {
-            brew: Vec<BrewDep>,
+        struct Wrapper {
+            deps: Vec<Dep>,
         }
-        let w: W = toml::from_str(
-            r#"brew = ["git", { pkg = "fd-find", bin = "fdfind" }, { pkg = "borders", tap = "felixkratz/formulae" }]"#,
+
+        let parsed: Wrapper = toml::from_str(
+            r#"
+deps = [
+  "ripgrep",
+  { brew = "sevenzip", apt = "7zip" },
+  { brew = "resvg" },
+  { name = "tsm", install = "cargo install tsm" },
+  { name = "tpm", check = "test -d ~/.tmux/plugins/tpm", install = "git clone a b", upgrade = "git -C b pull", os = "linux" },
+]
+"#,
         )
         .unwrap();
-        assert_eq!(w.brew[1].tap(), None);
-        assert_eq!(w.brew[2].install_name(), "felixkratz/formulae/borders");
+
+        assert_eq!(parsed.deps[0], Dep::Simple("ripgrep".into()));
+        assert_eq!(
+            parsed.deps[1],
+            Dep::Platform(PlatformDep {
+                brew: Some("sevenzip".into()),
+                apt: Some("7zip".into()),
+            })
+        );
+        assert_eq!(
+            parsed.deps[2],
+            Dep::Platform(PlatformDep {
+                brew: Some("resvg".into()),
+                apt: None,
+            })
+        );
+        assert_eq!(
+            parsed.deps[3],
+            Dep::Command(CommandDep {
+                name: "tsm".into(),
+                install: "cargo install tsm".into(),
+                check: None,
+                upgrade: None,
+                os: None,
+            })
+        );
+        assert_eq!(
+            parsed.deps[4],
+            Dep::Command(CommandDep {
+                name: "tpm".into(),
+                install: "git clone a b".into(),
+                check: Some("test -d ~/.tmux/plugins/tpm".into()),
+                upgrade: Some("git -C b pull".into()),
+                os: Some("linux".into()),
+            })
+        );
+    }
+
+    #[test]
+    fn command_dep_upgrade_defaults_to_install() {
+        let dep = CommandDep {
+            name: "tsm".into(),
+            install: "cargo install tsm".into(),
+            check: None,
+            upgrade: None,
+            os: None,
+        };
+        assert_eq!(dep.upgrade_cmd(), "cargo install tsm");
+
+        let custom = CommandDep {
+            upgrade: Some("cargo install --force tsm".into()),
+            ..dep
+        };
+        assert_eq!(custom.upgrade_cmd(), "cargo install --force tsm");
+    }
+
+    #[test]
+    fn rejects_old_and_invalid_dep_shapes() {
+        let old_deps_table = r#"
+[deps]
+packages = ["git"]
+"#;
+        assert!(toml::from_str::<Module>(old_deps_table).is_err());
+
+        let old_script_cmd = r#"deps = [{ name = "x", cmd = "echo x" }]"#;
+        assert!(toml::from_str::<Module>(old_script_cmd).is_err());
+
+        let upgrade_bool = r#"deps = [{ name = "x", install = "echo x", upgrade = false }]"#;
+        assert!(toml::from_str::<Module>(upgrade_bool).is_err());
+
+        let unknown_field = r#"files = {}"#;
+        assert!(toml::from_str::<Module>(unknown_field).is_err());
     }
 }

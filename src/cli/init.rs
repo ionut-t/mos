@@ -3,7 +3,6 @@ use std::path::PathBuf;
 use color_eyre::eyre::{Result, eyre};
 use dialoguer::{Confirm, Input, theme::ColorfulTheme};
 
-use crate::config::host::{detect_hostname, detect_os};
 use crate::global_config::GlobalConfig;
 use crate::ui;
 
@@ -41,7 +40,7 @@ impl InitCommand {
 
         println!();
 
-        let dirs = ["base", "profiles", "hosts", ".dotm"];
+        let dirs = ["base", "profiles", "hosts"];
         for dir in &dirs {
             let dir_path = base.join(dir);
             std::fs::create_dir_all(&dir_path)
@@ -51,7 +50,7 @@ impl InitCommand {
 
         let config_path = base.join("mos.toml");
         if !config_path.exists() {
-            let starter = generate_starter_config(&base);
+            let starter = generate_starter_config();
             std::fs::write(&config_path, starter)
                 .map_err(|e| eyre!("failed to write {}: {}", config_path.display(), e))?;
             ui::item("Created mos.toml");
@@ -96,33 +95,33 @@ fn expand_input_path(raw: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn generate_starter_config(base: &std::path::Path) -> String {
-    let hostname = detect_hostname();
-    let os = detect_os();
+fn generate_starter_config() -> String {
+    r#"# Settings are optional; dotfiles_dir defaults to this directory.
+# [settings]
+# backup_dir = "~/.mos-backups"
+# backup_format = "{name}.{datetime}.bak"
 
-    format!(
-        r#"[settings]
-dotfiles_dir = "{dotfiles_dir}"
-backup_dir = "~/.mos-backups"
-backup_format = "{{name}}.{{datetime}}.bak"
+# Hosts are optional; package_manager is auto-detected.
+# [hosts."my-machine.local"]
+# default_profile = "home"
 
-# Define hosts
-# [hosts.{hostname}]
-# os = "{os}"
-# default_profile = "default"
+[profiles.home]
+description = "Default profile"
+modules = []
+deps = []
 
-# Define profiles
-# [profiles.default]
-# description = "Default profile"
-# modules = ["example"]
+# Extend another profile to compose additively.
+# [profiles.work]
+# extends = "home"
+# modules = ["slack"]
 
-# Define modules
-# [modules.example]
-# source = "example"
-# target = "~/.config/example"
-"#,
-        dotfiles_dir = base.display(),
-        hostname = hostname,
-        os = os,
-    )
+# Modules default to source = "<name>", target = "~/.config/<name>".
+# Directories under base/ don't need a [modules.*] entry unless they
+# override source/target, restrict os, or declare deps.
+# [modules.zsh]
+# source = "zsh/.zshrc"
+# target = "~/.zshrc"
+# deps = ["fzf", "eza", "zoxide"]
+"#
+    .to_string()
 }

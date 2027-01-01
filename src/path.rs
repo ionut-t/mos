@@ -33,10 +33,11 @@ fn expand_env_vars(input: &str) -> Result<String> {
                 let name: String = chars.by_ref().take_while(|&ch| ch != '}').collect();
                 name
             } else {
-                let name: String = chars
-                    .by_ref()
-                    .take_while(|ch| ch.is_alphanumeric() || *ch == '_')
-                    .collect();
+                // Peek, so the character that ends the name stays in the path.
+                let mut name = String::new();
+                while let Some(ch) = chars.next_if(|ch| ch.is_alphanumeric() || *ch == '_') {
+                    name.push(ch);
+                }
                 name
             };
 
@@ -53,4 +54,20 @@ fn expand_env_vars(input: &str) -> Result<String> {
     }
 
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keeps_the_character_after_a_variable() {
+        let home = env::var("HOME").unwrap();
+        for path in ["$HOME/x", "${HOME}/x"] {
+            assert_eq!(
+                expand_path(path).unwrap(),
+                PathBuf::from(format!("{home}/x"))
+            );
+        }
+    }
 }

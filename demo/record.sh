@@ -55,8 +55,8 @@ cat >"$DOT/mos.toml" <<'EOF'
 dotfiles_dir = "~/.dotfiles"
 
 [hosts]
-laptop  = { os = "macos", default_profile = "home" }
-desktop = { os = "linux", default_profile = "home" }
+laptop  = { default_profile = "home" }
+desktop = { default_profile = "home" }
 
 [profiles]
 home = { modules = ["zsh", "git", "nvim"] }

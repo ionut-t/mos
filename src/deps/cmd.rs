@@ -2,9 +2,9 @@ use std::process::{Command, Stdio};
 
 use color_eyre::eyre::{self, Result};
 
-use crate::config::module::ScriptDep;
+use crate::config::module::CommandDep;
 
-pub fn is_installed(dep: &ScriptDep) -> bool {
+pub fn is_installed(dep: &CommandDep) -> bool {
     match &dep.check {
         Some(check) => Command::new("sh")
             .arg("-c")
@@ -14,15 +14,15 @@ pub fn is_installed(dep: &ScriptDep) -> bool {
             .stderr(Stdio::null())
             .status()
             .is_ok_and(|s| s.success()),
-        None => super::is_installed(&dep.name),
+        None => which::which(&dep.name).is_ok(),
     }
 }
 
-pub fn install(name: &str, cmd: &str) -> Result<()> {
+pub fn run(name: &str, cmd: &str, verb: &str) -> Result<()> {
     let status = Command::new("sh").arg("-c").arg(cmd).status()?;
 
     if !status.success() {
-        eyre::bail!("failed to install script package: {}", name);
+        eyre::bail!("failed to {} '{}'", verb, name);
     }
 
     Ok(())

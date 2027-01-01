@@ -71,28 +71,31 @@ impl RegisterCommand {
 
         let os = host::detect_os();
 
-        let pkg_manager_options = ["brew", "apt"];
-        let default_pm = if os == "macos" { 0 } else { 1 };
+        let pkg_manager_options = ["auto-detect", "brew", "apt"];
         let pm_idx = Select::with_theme(&theme)
             .with_prompt("Package manager")
             .items(pkg_manager_options)
-            .default(default_pm)
+            .default(0)
             .interact()?;
-        let package_manager = pkg_manager_options[pm_idx];
 
         let raw = std::fs::read_to_string(config_path)?;
         let mut doc: DocumentMut = raw.parse()?;
 
         let mut host_table = Table::new();
-        host_table["os"] = value(os);
-        host_table["package_manager"] = value(package_manager);
+        if pm_idx > 0 {
+            host_table["package_manager"] = value(pkg_manager_options[pm_idx]);
+        }
         host_table["default_profile"] = value(default_profile.as_str());
 
+        if !doc.contains_key("hosts") {
+            doc["hosts"] = Item::Table(Table::new());
+        }
         doc["hosts"][&hostname] = Item::Table(host_table);
         std::fs::write(config_path, doc.to_string())?;
 
         let mut state = State::load()?;
         state.hostname = hostname.clone();
+        state.os = os;
         state.active_profile = Some(default_profile.clone());
         state.save()?;
 
@@ -114,7 +117,7 @@ impl ListCommand {
         let state = State::load()?;
 
         if config.hosts.is_empty() {
-            ui::warn("No hosts registered - use 'dotm host register' to add this machine");
+            ui::warn("No hosts registered - use 'mos host register' to add this machine");
             return Ok(());
         }
 
@@ -138,24 +141,23 @@ impl InfoCommand {
 
         let host = config.hosts.get(&hostname).ok_or_else(|| {
             eyre::eyre!(
-                "host '{}' is not registered. Use 'dotm host register' to add this machine",
+                "host '{}' is not registered. Use 'mos host register' to add this machine",
                 hostname
             )
         })?;
 
+        let detected_os = host::detect_os();
+        let pm_display = match &host.package_manager {
+            Some(pm) => pm.as_str().to_string(),
+            None => match host::detect_package_manager(&detected_os) {
+                Some(pm) => format!("{} (auto-detect)", pm.as_str()),
+                None => "none detected".to_string(),
+            },
+        };
+
         println!("{} {}", "Hostname:       ".bold(), hostname);
-        println!("{} {}", "OS:             ".bold(), host.os);
-        println!(
-            "{} {}",
-            "Package manager:".bold(),
-            host.package_manager
-                .as_ref()
-                .map(|pm| match pm {
-                    host::PackageManager::Brew => "brew",
-                    host::PackageManager::Apt => "apt",
-                })
-                .unwrap_or("auto-detect")
-        );
+        println!("{} {}", "OS:             ".bold(), detected_os);
+        println!("{} {}", "Package manager:".bold(), pm_display);
         println!(
             "{} {}",
             "Profile:        ".bold(),
