@@ -142,7 +142,7 @@ raise findings about those.
   codebase already uses edition-2024 `let` chains
 - Flag pure logic (overlay precedence, dependency resolution, gitignore
   reconciliation, `GoDep::bin()` parsing) that is entangled with I/O and so cannot
-  be tested; there are currently no tests, so extractability matters
+  be tested; there are few tests so far, so extractability matters
 
 ## CLI surface and docs
 
