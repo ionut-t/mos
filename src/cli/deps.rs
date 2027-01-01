@@ -23,11 +23,11 @@ pub struct DepsCommand {
 
 #[derive(clap::Subcommand, Clone)]
 enum DepsCommands {
-    /// Check if dependencies are installed for the active profile
+    /// Check if dependencies are installed for the active profile or one module
     Check(ScopeArgs),
-    /// Install missing dependencies for the active profile
+    /// Install missing dependencies for the active profile or one module
     Install(ScopeArgs),
-    /// Upgrade installed dependencies for the active profile
+    /// Upgrade installed dependencies for the active profile or one module
     Upgrade(ScopeArgs),
 }
 
@@ -46,7 +46,7 @@ impl DepsCommand {
         };
         let ctx = load_context(config_path, args.module.clone())?;
 
-        if let Some(module_name) = &ctx.module
+        if let Scope::Module(module_name) = &ctx.scope
             && !ctx.config.module_matches_os(module_name, &ctx.os)
         {
             ui::warn(format!(
@@ -63,19 +63,31 @@ impl DepsCommand {
     }
 }
 
+enum Scope {
+    Module(String),
+    Profile(String),
+}
+
 struct Context {
     config: Config,
-    profile_name: String,
+    scope: Scope,
     os: String,
     pkg_manager: Option<PackageManager>,
-    module: Option<String>,
 }
 
 impl Context {
     fn scope_label(&self) -> String {
-        match &self.module {
-            Some(m) => format!("module '{}'", m),
-            None => format!("profile '{}'", self.profile_name),
+        match &self.scope {
+            Scope::Module(name) => format!("module '{}'", name),
+            Scope::Profile(name) => format!("profile '{}'", name),
+        }
+    }
+
+    /// The install command for the same scope, shown in hints.
+    fn install_hint(&self) -> String {
+        match &self.scope {
+            Scope::Module(name) => format!("mos deps install {}", name),
+            Scope::Profile(_) => "mos deps install".to_string(),
         }
     }
 
@@ -83,13 +95,13 @@ impl Context {
     /// scope, or the profile's own deps followed by those of its modules.
     fn dep_groups(&self) -> Result<Vec<(String, Vec<Dep>)>> {
         let mut groups = Vec::new();
-        let modules = match &self.module {
-            Some(name) => vec![name.clone()],
-            None => {
-                let deps = self.config.resolve_profile_deps(&self.profile_name)?;
+        let modules = match &self.scope {
+            Scope::Module(name) => vec![name.clone()],
+            Scope::Profile(profile) => {
+                let deps = self.config.resolve_profile_deps(profile)?;
                 groups.push(("(profile)".to_string(), deps));
                 self.config
-                    .resolve_profile_modules_for_os(&self.profile_name, &self.os)?
+                    .resolve_profile_modules_for_os(profile, &self.os)?
             }
         };
 
@@ -117,29 +129,27 @@ impl Context {
 
 fn load_context(config_path: &Path, module: Option<String>) -> Result<Context> {
     let config = Config::load(config_path)?;
-    let state = State::load()?;
 
-    let profile_name = state
-        .active_profile
-        .as_deref()
-        .ok_or_else(|| eyre!("no active profile set - run `mos profile switch <name>` first"))?
-        .to_string();
-
-    if !config.profiles.contains_key(&profile_name) {
-        return Err(eyre!(
-            "active profile '{}' does not exist in config",
-            profile_name
-        ));
-    }
-
-    if let Some(ref m) = module
-        && !config.has_module(m)?
-    {
-        return Err(eyre!(
-            "module '{}' not found in config or dotfiles layers",
-            m
-        ));
-    }
+    let scope = match module {
+        Some(name) => {
+            if !config.has_module(&name)? {
+                return Err(eyre!(
+                    "module '{}' not found in config or dotfiles layers",
+                    name
+                ));
+            }
+            Scope::Module(name)
+        }
+        None => {
+            let name = State::load()?.active_profile.ok_or_else(|| {
+                eyre!("no active profile set - run `mos profile switch <name>` first")
+            })?;
+            if !config.profiles.contains_key(&name) {
+                return Err(eyre!("active profile '{}' does not exist in config", name));
+            }
+            Scope::Profile(name)
+        }
+    };
 
     let os = host::detect_os();
     let pkg_manager = config
@@ -150,10 +160,9 @@ fn load_context(config_path: &Path, module: Option<String>) -> Result<Context> {
 
     Ok(Context {
         config,
-        profile_name,
+        scope,
         os,
         pkg_manager,
-        module,
     })
 }
 
@@ -318,10 +327,11 @@ fn check(ctx: &Context) -> Result<()> {
         ui::success(format!("{}/{} installed", total, total));
     } else {
         ui::warn(format!(
-            "{}/{} installed · {} missing - run `mos deps install`",
+            "{}/{} installed · {} missing - run `{}`",
             total - missing,
             total,
-            missing
+            missing,
+            ctx.install_hint()
         ));
     }
 
@@ -463,9 +473,10 @@ fn upgrade(ctx: &Context) -> Result<()> {
     if total_installed == 0 {
         if missing > 0 {
             ui::warn(format!(
-                "No installed dependencies for {} ({} missing - run `mos deps install`).",
+                "No installed dependencies for {} ({} missing - run `{}`).",
                 ctx.scope_label(),
-                missing
+                missing,
+                ctx.install_hint()
             ));
         } else {
             ui::detail(format!(
@@ -546,8 +557,10 @@ fn upgrade(ctx: &Context) -> Result<()> {
             "dependencies"
         };
         ui::detail(format!(
-            "Skipped {} not-installed {} — run `mos deps install`",
-            missing, word
+            "Skipped {} not-installed {} — run `{}`",
+            missing,
+            word,
+            ctx.install_hint()
         ));
     }
 

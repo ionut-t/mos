@@ -134,10 +134,7 @@ impl Config {
     /// Whether a module's source exists in any layer.
     pub fn module_exists_in_layers(&self, module_name: &str) -> Result<bool> {
         let source = self.effective_source(module_name);
-        Ok(self
-            .layer_roots()?
-            .iter()
-            .any(|root| root.join(source).symlink_metadata().is_ok()))
+        Ok(exists_in(&self.layer_roots()?, source))
     }
 
     /// Whether a module is declared in `[modules]` or exists in dotfiles layers.
@@ -251,6 +248,42 @@ impl Config {
             .collect())
     }
 
+    /// What would stop the config from loading once this profile is removed and,
+    /// with `purge`, its dotfiles directory deleted.
+    pub fn profile_removal_blockers(&self, name: &str, purge: bool) -> Result<Vec<String>> {
+        let mut blockers = Vec::new();
+
+        for (host_name, host) in &self.hosts {
+            if host.default_profile.as_deref() == Some(name) {
+                blockers.push(format!("default profile of host '{}'", host_name));
+            }
+        }
+
+        let purged = self.dotfiles_dir()?.join("profiles").join(name);
+        let mut remaining_roots = self.layer_roots()?;
+        remaining_roots.retain(|root| *root != purged);
+
+        for (other_name, other) in self.profiles.iter().filter(|(n, _)| *n != name) {
+            if other.extends.as_deref() == Some(name) {
+                blockers.push(format!("extended by '{}'", other_name));
+            }
+            if !purge {
+                continue;
+            }
+            for module in &other.modules {
+                if !self.modules.contains_key(module) && !exists_in(&remaining_roots, module) {
+                    blockers.push(format!(
+                        "its directory has the only copy of module '{}', used by '{}'",
+                        module, other_name
+                    ));
+                }
+            }
+        }
+
+        blockers.sort();
+        Ok(blockers)
+    }
+
     fn validate(&self) -> Result<()> {
         // Validate profile inheritance chains and referenced modules
         for (profile_name, profile) in &self.profiles {
@@ -288,6 +321,12 @@ impl Config {
 
         Ok(())
     }
+}
+
+fn exists_in(roots: &[PathBuf], source: &str) -> bool {
+    roots
+        .iter()
+        .any(|root| root.join(source).symlink_metadata().is_ok())
 }
 
 fn read_dir_paths(dir: &Path) -> Result<Vec<PathBuf>> {
@@ -501,6 +540,48 @@ remove = ["nvim"]
             dir.clone(),
         );
         assert!(err.is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn profile_removal_is_blocked_while_still_needed() {
+        let dir = temp_dir("removal");
+        std::fs::create_dir_all(dir.join("base/shared")).unwrap();
+        std::fs::create_dir_all(dir.join("profiles/old/shared")).unwrap();
+        std::fs::create_dir_all(dir.join("profiles/old/tool")).unwrap();
+
+        let cfg = Config::load_from_str(
+            r#"
+[hosts.mac]
+default_profile = "base"
+
+[profiles.old]
+modules = ["tool"]
+
+[profiles.base]
+
+[profiles.home]
+extends = "base"
+modules = ["shared", "tool"]
+"#,
+            dir.clone(),
+        )
+        .unwrap();
+
+        assert!(
+            cfg.profile_removal_blockers("old", false)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            cfg.profile_removal_blockers("old", true).unwrap(),
+            ["its directory has the only copy of module 'tool', used by 'home'"]
+        );
+        assert_eq!(
+            cfg.profile_removal_blockers("base", false).unwrap(),
+            ["default profile of host 'mac'", "extended by 'home'"]
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

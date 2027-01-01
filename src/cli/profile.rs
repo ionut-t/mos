@@ -314,18 +314,9 @@ impl RemoveCommand {
             );
         }
 
-        let dependents: Vec<&str> = config
-            .profiles
-            .iter()
-            .filter(|(_, p)| p.extends.as_deref() == Some(&name))
-            .map(|(n, _)| n.as_str())
-            .collect();
-        if !dependents.is_empty() {
-            eyre::bail!(
-                "cannot remove profile '{}' — extended by: {}",
-                name,
-                dependents.join(", ")
-            );
+        let blockers = config.profile_removal_blockers(&name, self.purge)?;
+        if !blockers.is_empty() {
+            eyre::bail!("cannot remove profile '{}' — {}", name, blockers.join("; "));
         }
 
         let prompt = if self.purge {

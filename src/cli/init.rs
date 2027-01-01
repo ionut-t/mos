@@ -121,7 +121,12 @@ deps = []
 # [modules.zsh]
 # source = "zsh/.zshrc"
 # target = "~/.zshrc"
-# deps = ["fzf", "eza", "zoxide"]
+# deps = [
+#   "fzf",
+#   { brew = "fd", apt = "fd-find" },
+#   # check defaults to finding `name` on PATH, upgrade defaults to install
+#   { name = "uv", install = "curl -LsSf https://astral.sh/uv/install.sh | sh", upgrade = "uv self update", os = "linux" },
+# ]
 "#
     .to_string()
 }

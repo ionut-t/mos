@@ -34,10 +34,24 @@ impl StatusCommand {
         println!();
 
         // Determine modules to show
-        let profile_modules: Vec<String> = if let Some(ref profile_name) = state.active_profile {
-            config.resolve_profile_modules_for_os(profile_name, &os)?
-        } else {
-            config.all_module_names()?
+        let profile_modules: Vec<String> = match &state.active_profile {
+            Some(name) if config.profiles.contains_key(name) => {
+                config.resolve_profile_modules_for_os(name, &os)?
+            }
+            Some(name) => {
+                ui::warn(format!(
+                    "Profile '{}' is not in mos.toml - run `mos profile switch <name>`. Modules still linked: {}",
+                    name,
+                    state.links.len()
+                ));
+                if state.links.is_empty() {
+                    return Ok(());
+                }
+                let mut linked: Vec<String> = state.links.keys().cloned().collect();
+                linked.sort();
+                linked
+            }
+            None => config.all_module_names()?,
         };
 
         if profile_modules.is_empty() {

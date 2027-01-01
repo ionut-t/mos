@@ -161,18 +161,15 @@ fn reconcile_gitignore(dotfiles_dir: &Path, config: &Config) -> Result<()> {
                 let Some(seg) = source.split('/').next().filter(|s| !s.is_empty()) else {
                     continue;
                 };
-                let pattern = format!("profiles/{}/{}/", profile_name, seg);
+                let pattern = format!("profiles/{}/{}", profile_name, seg);
+                let untracked = profile.untracked.contains(module_name);
+                set_ignored(&mut lines, &pattern, untracked);
 
-                if profile.untracked.contains(module_name) {
-                    if !lines.contains(&pattern) {
-                        lines.push(pattern.clone());
-                    }
+                if untracked {
                     let profile_path = dotfiles_dir.join("profiles").join(profile_name).join(seg);
                     if profile_path.exists() {
                         evict_paths(dotfiles_dir, vec![profile_path])?;
                     }
-                } else {
-                    lines.retain(|l| l != &pattern);
                 }
             }
         }
@@ -184,30 +181,27 @@ fn reconcile_gitignore(dotfiles_dir: &Path, config: &Config) -> Result<()> {
             continue;
         };
 
+        for layer in ["base", "profiles/*", "hosts/*"] {
+            set_ignored(&mut lines, &format!("{}/{}", layer, seg), !module.tracked);
+        }
         if !module.tracked {
-            for pattern in &[
-                format!("base/{}/", seg),
-                format!("profiles/*/{}/", seg),
-                format!("hosts/*/{}/", seg),
-            ] {
-                if !lines.contains(pattern) {
-                    lines.push(pattern.clone());
-                }
-            }
             evict_paths(dotfiles_dir, module_layer_paths(dotfiles_dir, seg))?;
-        } else {
-            for pattern in &[
-                format!("base/{}/", seg),
-                format!("profiles/*/{}/", seg),
-                format!("hosts/*/{}/", seg),
-            ] {
-                lines.retain(|l| l != pattern);
-            }
         }
     }
 
     std::fs::write(&gitignore_path, lines.join("\n") + "\n")?;
     Ok(())
+}
+
+/// Adds or removes a module's `.gitignore` pattern. The pattern has no trailing
+/// slash, because that would match only directories and a module can be a single
+/// file. Lines written with a slash by older versions are dropped.
+fn set_ignored(lines: &mut Vec<String>, pattern: &str, ignored: bool) {
+    let with_slash = format!("{}/", pattern);
+    lines.retain(|l| *l != with_slash && (ignored || l != pattern));
+    if ignored && !lines.iter().any(|l| l == pattern) {
+        lines.push(pattern.to_string());
+    }
 }
 
 fn evict_paths(dotfiles_dir: &Path, paths: Vec<PathBuf>) -> Result<()> {
@@ -259,4 +253,46 @@ fn git(args: &[&str], dir: &Path) -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn untracked_modules_are_ignored_as_files_and_directories() {
+        let dir = std::env::temp_dir().join(format!("mos-sync-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("profiles/work/ssh")).unwrap();
+        std::fs::write(dir.join("profiles/work/.zshrc"), "").unwrap();
+        std::fs::write(dir.join("profiles/work/ssh/config"), "").unwrap();
+        std::fs::write(dir.join(".gitignore"), "dist\nprofiles/work/ssh/\n").unwrap();
+        git(&["init", "-q"], &dir).unwrap();
+
+        let reconcile = |untracked: &str| {
+            let config = format!(
+                r#"
+[modules.zsh]
+source = ".zshrc"
+[profiles.work]
+modules = ["zsh", "ssh"]
+untracked = {untracked}
+"#
+            );
+            let config = Config::load_from_str(&config, dir.clone()).unwrap();
+            reconcile_gitignore(&dir, &config).unwrap();
+            std::fs::read_to_string(dir.join(".gitignore")).unwrap()
+        };
+
+        assert_eq!(
+            reconcile(r#"["zsh", "ssh"]"#),
+            "dist\nprofiles/work/.zshrc\nprofiles/work/ssh\n"
+        );
+        for path in ["profiles/work/.zshrc", "profiles/work/ssh/config"] {
+            git(&["check-ignore", "-q", path], &dir).unwrap();
+        }
+        assert_eq!(reconcile("[]"), "dist\n");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
