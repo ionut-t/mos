@@ -1,4 +1,6 @@
-use std::path::{Path, PathBuf};
+use std::collections::BTreeSet;
+use std::ops::Range;
+use std::path::Path;
 use std::process::Command;
 
 use color_eyre::eyre::{Result, eyre};
@@ -127,118 +129,129 @@ fn push(
     Ok(())
 }
 
+const BLOCK_START: &str = "# >>> managed by mos, do not edit >>>";
+const BLOCK_END: &str = "# <<< managed by mos <<<";
+
 /// Sync .gitignore and git index with tracked settings.
 /// Iterates all profiles and all modules so the result is correct regardless
 /// of which profile is currently active on this machine.
 fn reconcile_gitignore(dotfiles_dir: &Path, config: &Config) -> Result<()> {
-    let gitignore_path = dotfiles_dir.join(".gitignore");
+    let mut tracked = BTreeSet::new();
+    let mut untracked = BTreeSet::new();
+    let mut evict = BTreeSet::new();
 
+    for (profile_name, profile) in &config.profiles {
+        let profile_path = format!("profiles/{}", profile_name);
+        let profile_pattern = format!("{}/", profile_path);
+        if !profile.tracked {
+            untracked.insert(profile_pattern);
+            evict.insert(profile_path);
+            continue;
+        }
+        tracked.insert(profile_pattern);
+
+        for module_name in config.resolve_profile_modules(profile_name)? {
+            let path = format!("{}/{}", profile_path, source_path(config, &module_name));
+            if profile.untracked.contains(&module_name) {
+                untracked.insert(path.clone());
+                evict.insert(path);
+            } else {
+                tracked.insert(path);
+            }
+        }
+    }
+
+    for (module_name, module) in &config.modules {
+        let source = source_path(config, module_name);
+        let patterns = ["base", "profiles/*", "hosts/*"].map(|l| format!("{}/{}", l, source));
+        if module.tracked {
+            tracked.extend(patterns);
+            continue;
+        }
+        untracked.extend(patterns);
+        for root in config.layer_roots()? {
+            let layer = root.strip_prefix(dotfiles_dir)?;
+            evict.insert(format!("{}/{}", layer.display(), source));
+        }
+    }
+
+    let gitignore_path = dotfiles_dir.join(".gitignore");
     let existing = if gitignore_path.exists() {
         std::fs::read_to_string(&gitignore_path)?
     } else {
         String::new()
     };
 
-    let mut lines: Vec<String> = existing.lines().map(|l| l.to_string()).collect();
+    // Rules for profiles and modules that are no longer in the config stay,
+    // since their files may still be here. Untracked wins when modules share a
+    // source.
+    let mut patterns = block_patterns(&existing);
+    patterns.retain(|p| !tracked.contains(p));
+    patterns.extend(untracked);
 
-    for (profile_name, profile) in &config.profiles {
-        let profile_pattern = format!("profiles/{}/", profile_name);
-
-        if !profile.tracked {
-            if !lines.contains(&profile_pattern) {
-                lines.push(profile_pattern);
-            }
-            let profile_dir = dotfiles_dir.join("profiles").join(profile_name);
-            if profile_dir.exists() {
-                evict_paths(dotfiles_dir, vec![profile_dir])?;
-            }
-        } else {
-            lines.retain(|l| l != &profile_pattern);
-
-            let modules = config.resolve_profile_modules(profile_name)?;
-            for module_name in &modules {
-                let source = config.effective_source(module_name);
-                let Some(seg) = source.split('/').next().filter(|s| !s.is_empty()) else {
-                    continue;
-                };
-                let pattern = format!("profiles/{}/{}", profile_name, seg);
-                let untracked = profile.untracked.contains(module_name);
-                set_ignored(&mut lines, &pattern, untracked);
-
-                if untracked {
-                    let profile_path = dotfiles_dir.join("profiles").join(profile_name).join(seg);
-                    if profile_path.exists() {
-                        evict_paths(dotfiles_dir, vec![profile_path])?;
-                    }
-                }
-            }
-        }
+    let updated = replace_block(&existing, &patterns);
+    if updated != existing {
+        std::fs::write(&gitignore_path, updated)?;
     }
 
-    for (module_name, module) in &config.modules {
-        let source = config.effective_source(module_name);
-        let Some(seg) = source.split('/').next().filter(|s| !s.is_empty()) else {
-            continue;
-        };
-
-        for layer in ["base", "profiles/*", "hosts/*"] {
-            set_ignored(&mut lines, &format!("{}/{}", layer, seg), !module.tracked);
-        }
-        if !module.tracked {
-            evict_paths(dotfiles_dir, module_layer_paths(dotfiles_dir, seg))?;
-        }
-    }
-
-    std::fs::write(&gitignore_path, lines.join("\n") + "\n")?;
-    Ok(())
-}
-
-/// Adds or removes a module's `.gitignore` pattern. The pattern has no trailing
-/// slash, because that would match only directories and a module can be a single
-/// file. Lines written with a slash by older versions are dropped.
-fn set_ignored(lines: &mut Vec<String>, pattern: &str, ignored: bool) {
-    let with_slash = format!("{}/", pattern);
-    lines.retain(|l| *l != with_slash && (ignored || l != pattern));
-    if ignored && !lines.iter().any(|l| l == pattern) {
-        lines.push(pattern.to_string());
-    }
-}
-
-fn evict_paths(dotfiles_dir: &Path, paths: Vec<PathBuf>) -> Result<()> {
-    if paths.is_empty() {
+    if evict.is_empty() {
         return Ok(());
     }
-    let rel: Vec<String> = paths
-        .iter()
-        .filter_map(|p| p.strip_prefix(dotfiles_dir).ok())
-        .map(|p| p.display().to_string())
-        .collect();
     let mut args = vec!["rm", "--cached", "-r", "--ignore-unmatch", "--"];
-    args.extend(rel.iter().map(|s| s.as_str()));
+    args.extend(evict.iter().map(String::as_str));
     git(&args, dotfiles_dir)
 }
 
-/// Collect existing paths for a module segment across base/, profiles/*, and hosts/*.
-fn module_layer_paths(dotfiles_dir: &Path, seg: &str) -> Vec<PathBuf> {
-    let mut paths = vec![];
+/// The module's source as git spells it: no leading `./` or trailing slash, which
+/// in an ignore rule would match only directories.
+fn source_path<'a>(config: &'a Config, module_name: &'a str) -> &'a str {
+    config
+        .effective_source(module_name)
+        .trim_start_matches("./")
+        .trim_end_matches('/')
+}
 
-    let base = dotfiles_dir.join("base").join(seg);
-    if base.exists() {
-        paths.push(base);
-    }
+/// Where the block of rules mos owns is, including its final newline.
+fn block_range(gitignore: &str) -> Option<Range<usize>> {
+    let end = gitignore.find(BLOCK_END)?;
+    let start = gitignore[..end].rfind(BLOCK_START)?;
+    let end = end + BLOCK_END.len();
+    Some(start..end + usize::from(gitignore[end..].starts_with('\n')))
+}
 
-    for layer_dir in [dotfiles_dir.join("profiles"), dotfiles_dir.join("hosts")] {
-        if let Ok(entries) = std::fs::read_dir(&layer_dir) {
-            for entry in entries.flatten() {
-                let p = entry.path().join(seg);
-                if p.exists() {
-                    paths.push(p);
-                }
-            }
+fn block_patterns(gitignore: &str) -> BTreeSet<String> {
+    let block = block_range(gitignore).map_or("", |range| &gitignore[range]);
+    block
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+/// Rewrites the block where it stands, or appends it, leaving every other line
+/// alone: a `!pattern` after the block has to stay after it.
+fn replace_block(existing: &str, patterns: &BTreeSet<String>) -> String {
+    let block = if patterns.is_empty() {
+        String::new()
+    } else {
+        let rules: String = patterns.iter().map(|p| format!("{p}\n")).collect();
+        format!("{BLOCK_START}\n{rules}{BLOCK_END}\n")
+    };
+
+    let mut result = existing.to_string();
+    if let Some(mut range) = block_range(existing) {
+        // Take the blank line added above the block with it.
+        if block.is_empty() && existing[..range.start].ends_with("\n\n") {
+            range.start -= 1;
         }
+        result.replace_range(range, &block);
+    } else if !block.is_empty() {
+        if !result.is_empty() {
+            result.push_str(if result.ends_with('\n') { "\n" } else { "\n\n" });
+        }
+        result.push_str(&block);
     }
-
-    paths
+    result
 }
 
 fn git(args: &[&str], dir: &Path) -> Result<()> {
@@ -260,39 +273,115 @@ mod tests {
     use super::*;
 
     #[test]
-    fn untracked_modules_are_ignored_as_files_and_directories() {
+    fn only_untracked_modules_stay_out_of_the_index() {
         let dir = std::env::temp_dir().join(format!("mos-sync-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("profiles/work/ssh")).unwrap();
-        std::fs::write(dir.join("profiles/work/.zshrc"), "").unwrap();
-        std::fs::write(dir.join("profiles/work/ssh/config"), "").unwrap();
-        std::fs::write(dir.join(".gitignore"), "dist\nprofiles/work/ssh/\n").unwrap();
+        for sub in ["base/shell", "profiles/work/shell", "profiles/work/ssh"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        for file in [
+            "base/.env",
+            "base/shell/local.env",
+            "profiles/work/shell/.zshrc",
+            "profiles/work/shell/local.env",
+            "profiles/work/ssh/config",
+        ] {
+            std::fs::write(dir.join(file), "").unwrap();
+        }
+        std::os::unix::fs::symlink("missing", dir.join("profiles/work/dangling")).unwrap();
+        std::fs::write(dir.join(".gitignore"), "base/.env\n").unwrap();
         git(&["init", "-q"], &dir).unwrap();
 
-        let reconcile = |untracked: &str| {
+        let staged = |untracked: &str, env_tracked: bool| {
             let config = format!(
                 r#"
+[modules.env]
+source = ".env"
 [modules.zsh]
-source = ".zshrc"
+source = "shell/.zshrc"
+[modules.local]
+source = "./shell/local.env"
+tracked = {env_tracked}
+[modules.dangling]
 [profiles.work]
-modules = ["zsh", "ssh"]
+modules = ["local", "ssh", "dangling", "zsh", "env"]
 untracked = {untracked}
 "#
             );
             let config = Config::load_from_str(&config, dir.clone()).unwrap();
             reconcile_gitignore(&dir, &config).unwrap();
+            git(&["add", "-A"], &dir).unwrap();
+            let out = Command::new("git")
+                .args(["ls-files"])
+                .current_dir(&dir)
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+
+        let everything = ".gitignore\nbase/shell/local.env\nprofiles/work/dangling\nprofiles/work/shell/.zshrc\nprofiles/work/shell/local.env\nprofiles/work/ssh/config\n";
+        assert_eq!(staged("[]", true), everything);
+        assert_eq!(
+            staged(r#"["local", "ssh", "dangling"]"#, true),
+            ".gitignore\nbase/shell/local.env\nprofiles/work/shell/.zshrc\n"
+        );
+        assert_eq!(
+            staged("[]", false),
+            ".gitignore\nprofiles/work/dangling\nprofiles/work/shell/.zshrc\nprofiles/work/ssh/config\n"
+        );
+        assert_eq!(staged("[]", true), everything);
+        assert_eq!(
+            std::fs::read_to_string(dir.join(".gitignore")).unwrap(),
+            "base/.env\n"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rules_outlive_removed_profiles_and_modules() {
+        let dir = std::env::temp_dir().join(format!("mos-sync-removed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&["init", "-q"], &dir).unwrap();
+
+        let gitignore = |config: &str| {
+            let config = Config::load_from_str(config, dir.clone()).unwrap();
+            reconcile_gitignore(&dir, &config).unwrap();
             std::fs::read_to_string(dir.join(".gitignore")).unwrap()
         };
 
+        let private =
+            gitignore("[profiles.secret]\ntracked = false\n[modules.keys]\ntracked = false\n");
         assert_eq!(
-            reconcile(r#"["zsh", "ssh"]"#),
-            "dist\nprofiles/work/.zshrc\nprofiles/work/ssh\n"
+            private,
+            format!(
+                "{BLOCK_START}\nbase/keys\nhosts/*/keys\nprofiles/*/keys\nprofiles/secret/\n{BLOCK_END}\n"
+            )
         );
-        for path in ["profiles/work/.zshrc", "profiles/work/ssh/config"] {
-            git(&["check-ignore", "-q", path], &dir).unwrap();
-        }
-        assert_eq!(reconcile("[]"), "dist\n");
+        assert_eq!(gitignore(""), private);
+        assert_eq!(gitignore("[profiles.secret]\n[modules.keys]\n"), "");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_block_is_replaced_where_it_stands() {
+        let patterns = |p: &str| BTreeSet::from([p.to_string()]);
+        let block = |p: &str| format!("{BLOCK_START}\n{p}\n{BLOCK_END}\n");
+
+        let first = replace_block("dist", &patterns("base/a"));
+        assert_eq!(first, format!("dist\n\n{}", block("base/a")));
+
+        let edited = format!("{first}!base/b/keep\n");
+        assert_eq!(replace_block(&edited, &patterns("base/a")), edited);
+        assert_eq!(
+            replace_block(&edited, &patterns("base/b")),
+            format!("dist\n\n{}!base/b/keep\n", block("base/b"))
+        );
+        assert_eq!(
+            replace_block(&edited, &BTreeSet::new()),
+            "dist\n!base/b/keep\n"
+        );
     }
 }

@@ -116,7 +116,7 @@ impl Config {
     }
 
     /// Existing layer directories: `base/`, `profiles/*/`, and `hosts/*/`.
-    fn layer_roots(&self) -> Result<Vec<PathBuf>> {
+    pub fn layer_roots(&self) -> Result<Vec<PathBuf>> {
         let dotfiles_dir = self.dotfiles_dir()?;
         let mut roots = vec![dotfiles_dir.join("base")];
 
