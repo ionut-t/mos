@@ -45,7 +45,7 @@ What changed and why it resolves the issue.
 
 ## Testing
 
-The tests the diff adds or changes, and what they cover. If there are none, the `mos` commands that reproduce the original bug.
+The tests the diff adds or changes, and what they cover. If there are none, a manual check: how to reproduce the original symptom, and the result to expect after the fix.
 
 ---
 
@@ -71,9 +71,10 @@ Reason for the change.
 - Write in imperative mood ("Add flag" not "Added flag")
 - Reference real paths and symbols (e.g. `src/linker/overlay.rs`), not "the resolver"
 - Call out breaking changes explicitly, including `mos.toml` or `state.toml` schema changes that stop existing files from loading or require a command to be re-run
+- For every PR type, if the diff changes which user files are created, symlinked, moved, backed up, overwritten or deleted, or the safeguards around that, say what changes and what protects existing files
 - Name any new external command the change runs on the user's machine (`git`, a package manager, `sh -c`)
 - Call out behaviour that differs between macOS and Linux, or between `brew` and `apt`
 - Call out new interactive prompts, and whether there is a non-interactive path
-- Include issue numbers if found in commits or branch name (e.g. "Fixes #123")
+- Include issue numbers if found in commits or branch name (e.g. "Related to #123"). Use a closing keyword such as "Fixes #123" only when the commits say the change resolves the issue
 - If any commit has an `Assisted-by: <tool> (<model-id>)` trailer, end the description with an `## AI Assistance` section. Give each tool and model one line, named exactly as in the trailers: `- <tool> (<model-id>)`. Leave the section out if no commit has such a trailer
 - Use British English
