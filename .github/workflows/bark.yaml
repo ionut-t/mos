@@ -57,6 +57,7 @@ jobs:
           inline-comments: true
           full-review: "${{ github.event.label.name == 'bark: full review' }}"
           fail-on: high
+          approve: true
           library-code: true
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
