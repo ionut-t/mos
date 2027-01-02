@@ -6,7 +6,7 @@ use std::path::Path;
 use chrono::Local;
 use color_eyre::eyre::{Result, eyre};
 
-use crate::config::Config;
+use crate::config::{Config, Module, host::detect_os};
 use crate::state::{LinkState, LinkedFile, State};
 use crate::ui;
 
@@ -21,22 +21,36 @@ pub fn link_module(
     profile: Option<&str>,
     hostname: &str,
 ) -> Result<()> {
-    let module = config
-        .modules
-        .get(module_name)
-        .ok_or_else(|| eyre!("module '{}' not found in config", module_name))?;
+    if !config.has_module(module_name)? {
+        return Err(eyre!(
+            "module '{}' not found in config or dotfiles layers",
+            module_name
+        ));
+    }
 
-    // deps-only module: nothing to link, nothing to report.
-    if module.source.is_none() {
+    let os = detect_os();
+    if !config.module_matches_os(module_name, &os) {
+        ui::warn(format!(
+            "Skipping '{}' (not applicable on {})",
+            module_name, os
+        ));
         return Ok(());
     }
 
     let resolved = resolve_files(config, module_name, profile, hostname)?;
 
     if resolved.is_empty() {
+        if config
+            .modules
+            .get(module_name)
+            .is_some_and(Module::is_deps_only)
+        {
+            return Ok(());
+        }
         ui::warn(format!(
-            "{} — no files found for configured source",
-            module_name
+            "{} — no files found for source '{}'",
+            module_name,
+            config.effective_source(module_name)
         ));
         return Ok(());
     }
@@ -122,7 +136,7 @@ pub fn link_module(
     state.links.insert(
         module_name.to_string(),
         LinkState {
-            target: module.target.clone().unwrap_or_default(),
+            target: config.effective_target(module_name),
             source_layer: primary_layer,
             files: linked_files,
             linked_at: Local::now().to_rfc3339(),

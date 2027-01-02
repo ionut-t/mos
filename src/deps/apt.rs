@@ -31,13 +31,35 @@ impl InstalledCache {
     }
 }
 
-pub fn install(pkg: &str) -> Result<()> {
+pub fn update() -> Result<()> {
     let status = std::process::Command::new("sudo")
-        .args(["apt-get", "install", "-y", pkg])
+        .args(["apt-get", "update"])
         .status()?;
 
     if !status.success() {
-        eyre::bail!("failed to install apt package: {}", pkg);
+        eyre::bail!("failed to run apt-get update");
+    }
+
+    Ok(())
+}
+
+pub fn install(pkgs: &[&str]) -> Result<()> {
+    run(&["install", "-y"], pkgs, "install")
+}
+
+pub fn upgrade(pkgs: &[&str]) -> Result<()> {
+    run(&["install", "--only-upgrade", "-y"], pkgs, "upgrade")
+}
+
+fn run(args: &[&str], pkgs: &[&str], verb: &str) -> Result<()> {
+    let status = std::process::Command::new("sudo")
+        .arg("apt-get")
+        .args(args)
+        .args(pkgs)
+        .status()?;
+
+    if !status.success() {
+        eyre::bail!("failed to {} apt packages: {}", verb, pkgs.join(", "));
     }
 
     Ok(())

@@ -47,85 +47,90 @@ mos host list                 # list registered hosts
 mos host register             # register this machine interactively
 mos host info                 # show this host's config
 
-mos deps check                # show which dependencies are installed
-mos deps install              # install missing dependencies
+mos deps check [module]       # show which dependencies are installed
+mos deps install [module]     # install missing dependencies
+mos deps upgrade [module]     # upgrade installed dependencies
 ```
 
 ## mos.toml
 
+`[settings]` and `[hosts]` are optional: `dotfiles_dir` defaults to the directory containing `mos.toml`, and `package_manager` is auto-detected.
+
+Modules default to `source = "<name>"` and `target = "~/.config/<name>"`. Directories under `base/` (or `profiles/*/` / `hosts/*/`) don't need a `[modules.*]` entry unless they override `source`/`target`, restrict `os`, or declare `deps`.
+
 ```toml
-[settings]
-dotfiles_dir = "~/.dotfiles"
-backup_dir   = "~/.mos-backups"
-
+# Optional: only needed to set default_profile or override auto-detection
 [hosts."my-mac.local"]
-os              = "macos"
-package_manager = "brew"
 default_profile = "home"
 
-[hosts."my-linux.local"]
-os              = "linux"
-package_manager = "apt"
-default_profile = "home"
+[profiles.base]
+modules = ["zsh", "nvim", "tmux", "yazi"]
+deps    = ["ripgrep", "bat"] # packages with no module
 
 [profiles.home]
-modules = ["zsh", "nvim", "git"]
+extends = "base"
+modules = ["aerospace"]
+
+[profiles.work]
+extends = "base"
+modules = ["slack"]
+deps    = ["jq"]
 
 [modules.zsh]
-source  = "zsh/.zshrc"
-target  = "~/.zshrc"
+source = "zsh/.zshrc"
+target = "~/.zshrc"
+deps   = ["fzf", "eza", "zoxide"]
 
-[modules.zsh.deps]
-packages = ["fzf", "eza", "zoxide"]
+[modules.tmux]
+deps = [
+  "tmux",
+  { name = "tsm", install = "cargo install tsm" },
+  { name = "tpm", check = "test -d ~/.tmux/plugins/tpm", install = "git clone https://github.com/tmux-plugins/tpm ~/.tmux/plugins/tpm", upgrade = "git -C ~/.tmux/plugins/tpm pull --ff-only" },
+]
 
-# deps-only module (no source/target)
-[modules.ripgrep.deps]
-packages = ["ripgrep"]
-
-# cross-platform with name differences
-[modules.yazi.deps]
-packages = [
+[modules.yazi]
+deps = [
   "yazi",
   "ffmpeg",
   { brew = "sevenzip", apt = "7zip" },
   { brew = "poppler",  apt = "poppler-utils" },
   { brew = "fd",       apt = "fd-find" },
-  "ripgrep",
-  "fzf",
-  { brew = "resvg" },   # not available on apt
+  { brew = "resvg" }, # skipped on apt
 ]
+
+[modules.aerospace]
+os   = "macos"
+deps = ["nikitabobko/tap/aerospace"]
 ```
 
-## Dependency backends
+`extends` inherits the parent's `modules` and `deps`. It doesn't inherit files from `profiles/<parent>/` or the parent's `untracked` list.
 
-| Backend    | Example                                                           |
-| ---------- | ----------------------------------------------------------------- |
-| `packages` | `["git"]` or `[{ brew = "sevenzip", apt = "7zip" }]`              |
-| `brew`     | `["git"]` or `[{ pkg = "borders", tap = "felixkratz/formulae" }]` |
-| `apt`      | `["git"]` or `[{ pkg = "fd-find", bin = "fdfind" }]`              |
-| `cargo`    | `["stylua"]`                                                      |
-| `go`       | `["github.com/user/tool@latest"]`                                 |
-| `script`   | `[{ name = "x", cmd = "curl ...", check = "test -d ~/x" }]`       |
+## Dependencies
 
-`packages` is the cross-platform field. Plain strings use the same name on every manager; inline maps let you specify per-manager names or omit a key to skip that platform. `brew` and `apt` are for packages that only make sense on one platform.
+Every entry in a profile's or module's `deps` list is one of three forms:
 
-### Third-party taps
+| Form     | Example                                                                            |
+| -------- | ---------------------------------------------------------------------------------- |
+| String   | `"git"` or `"nikitabobko/tap/aerospace"`                                           |
+| Platform | `{ brew = "sevenzip", apt = "7zip" }` or `{ brew = "resvg" }`                      |
+| Command  | `{ name = "x", install = "...", check = "...", upgrade = "...", os = "linux" }`    |
 
-Homebrew 7+ refuses to load formulae and casks from taps you haven't trusted. Declare the tap on the dependency, either with `tap` or a fully-qualified name, and `mos deps install` runs `brew tap` and `brew trust --tap` for it before installing:
+Strings and platform maps are installed and upgraded via the host's package manager (`brew` or `apt`). Omitting a platform key skips that dependency on the other manager.
+
+### Third-party Homebrew taps
+
+Homebrew 7+ refuses to load formulae and casks from taps you haven't trusted. Use a fully-qualified name (`user/tap/pkg`) and `mos deps install` runs `brew tap` and `brew trust --tap` before installing:
 
 ```toml
-brew = [
-  { pkg = "borders", tap = "felixkratz/formulae" },
-  "nikitabobko/tap/aerospace",
-]
+deps = ["felixkratz/formulae/borders", "nikitabobko/tap/aerospace"]
 ```
 
-### Script checks
+### Command dependencies
 
-A script dependency counts as installed when `check` exits 0. Without `check`, mos looks for `name` on `PATH`, which only works when the script installs a binary of that name. Use `check` for anything else, like plugins cloned into a directory:
+Command entries run shell commands for anything outside `brew`/`apt` (such as `cargo`, `go`, git clones, or curl installers):
 
-```toml
-script = [
-  { name = "tpm", check = "test -d ~/.tmux/plugins/tpm", cmd = "git clone https://github.com/tmux-plugins/tpm ~/.tmux/plugins/tpm" },
-]
-```
+- `check` exits 0 when the dependency is installed. Defaults to checking `name` on `PATH`.
+- `upgrade` runs on `mos deps upgrade`. Defaults to `install` when omitted.
+- `os` optionally restricts the dependency to `"macos"` or `"linux"`.
+
+`mos deps upgrade` upgrades only installed packages declared in the active profile (or the specified module).

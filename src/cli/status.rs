@@ -2,7 +2,7 @@ use std::path::Path;
 
 use crate::{
     config::{
-        Config,
+        Config, Module,
         host::{detect_hostname, detect_os},
     },
     state::{self, State, diff::check_all_drift},
@@ -34,14 +34,24 @@ impl StatusCommand {
         println!();
 
         // Determine modules to show
-        let profile_modules: Vec<String> = if let Some(ref profile_name) = state.active_profile {
-            config
-                .profiles
-                .get(profile_name)
-                .map(|p| p.modules.clone())
-                .unwrap_or_default()
-        } else {
-            config.modules.keys().cloned().collect()
+        let profile_modules: Vec<String> = match &state.active_profile {
+            Some(name) if config.profiles.contains_key(name) => {
+                config.resolve_profile_modules_for_os(name, &os)?
+            }
+            Some(name) => {
+                ui::warn(format!(
+                    "Profile '{}' is not in mos.toml - run `mos profile switch <name>`. Modules still linked: {}",
+                    name,
+                    state.links.len()
+                ));
+                if state.links.is_empty() {
+                    return Ok(());
+                }
+                let mut linked: Vec<String> = state.links.keys().cloned().collect();
+                linked.sort();
+                linked
+            }
+            None => config.all_module_names()?,
         };
 
         if profile_modules.is_empty() {
@@ -96,7 +106,8 @@ impl StatusCommand {
                 let deps_only = config
                     .modules
                     .get(module_name)
-                    .is_some_and(|m| m.source.is_none());
+                    .is_some_and(Module::is_deps_only)
+                    && !config.module_exists_in_layers(module_name)?;
                 let note = if deps_only { " (deps only)" } else { "" };
                 println!(
                     "  {} {}",

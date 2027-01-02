@@ -46,16 +46,13 @@ impl LinkCommand {
             eyre!("no active profile; use --profile to specify one, or set a default_profile on your host")
         })?;
 
-            let profile_config = config
-                .profiles
-                .get(profile_name)
-                .ok_or_else(|| eyre!("profile '{}' not found in config", profile_name))?;
+            let modules = config.resolve_profile_modules_for_os(profile_name, &state.os)?;
 
             ui::step(format!(
                 "Linking all modules in profile '{}'...",
                 profile_name
             ));
-            for module_name in &profile_config.modules {
+            for module_name in &modules {
                 linker::link_module(
                     &config,
                     &mut state,
