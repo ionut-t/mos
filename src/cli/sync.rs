@@ -150,7 +150,17 @@ fn evict(dotfiles_dir: &Path, paths: &BTreeSet<String>) -> Result<()> {
     if paths.is_empty() {
         return Ok(());
     }
-    let mut args = vec!["rm", "--cached", "-r", "--ignore-unmatch", "--"];
+
+    // Literal, so that a name like `cache[1]` can't match `cache1`.
+    let mut args = vec![
+        "--literal-pathspecs",
+        "rm",
+        "--cached",
+        "-r",
+        "--ignore-unmatch",
+        "--",
+    ];
+
     args.extend(paths.iter().map(String::as_str));
     git(&args, dotfiles_dir)
 }
@@ -161,18 +171,21 @@ fn staged_files(dotfiles_dir: &Path, paths: &BTreeSet<String>) -> Result<Vec<Str
     if paths.is_empty() {
         return Ok(Vec::new());
     }
+
     let out = Command::new("git")
-        .args(["ls-files", "--"])
+        .args(["--literal-pathspecs", "ls-files", "--"])
         .args(paths)
         .current_dir(dotfiles_dir)
         .output()
         .map_err(|e| eyre!("failed to run git command: {}", e))?;
+
     if !out.status.success() {
         return Err(eyre!(
             "git ls-files failed: {}",
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
+
     Ok(String::from_utf8_lossy(&out.stdout)
         .lines()
         .map(str::to_string)
@@ -434,6 +447,23 @@ untracked = {untracked}
                 "{case}: still staged"
             );
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn untracked_names_are_not_patterns() {
+        let dir = std::env::temp_dir().join(format!("mos-sync-literal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("base")).unwrap();
+        std::fs::write(dir.join("base/cache1"), "").unwrap();
+        git(&["init", "-q"], &dir).unwrap();
+        git(&["add", "-A"], &dir).unwrap();
+
+        let config = "[modules.cache]\nsource = \"cache[1]\"\ntracked = false\n";
+        let config = Config::load_from_str(config, dir.clone()).unwrap();
+        stage(&dir, &config).unwrap();
+        assert_eq!(index(&dir), [".gitignore", "base/cache1"]);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
