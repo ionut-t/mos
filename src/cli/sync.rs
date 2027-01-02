@@ -91,9 +91,7 @@ fn push(
     commit_cmd: Option<&str>,
     config: &Config,
 ) -> Result<()> {
-    reconcile_gitignore(dotfiles_dir, config)?;
-
-    git(&["add", "-A"], dotfiles_dir)?;
+    stage(dotfiles_dir, config)?;
 
     if let Some(cmd) = commit_cmd {
         let mut parts = cmd.split_whitespace();
@@ -129,23 +127,75 @@ fn push(
     Ok(())
 }
 
+/// Stages everything except what the config marks untracked.
+fn stage(dotfiles_dir: &Path, config: &Config) -> Result<()> {
+    let untracked = reconcile_gitignore(dotfiles_dir, config)?;
+    evict(dotfiles_dir, &untracked)?;
+    git(&["add", "-A"], dotfiles_dir)?;
+
+    // An ignore rule can fail to apply, for example when a later `!pattern`
+    // overrides it, and these files must not be published.
+    let staged = staged_files(dotfiles_dir, &untracked)?;
+    if !staged.is_empty() {
+        evict(dotfiles_dir, &untracked)?;
+        return Err(eyre!(
+            "untracked files are not ignored by git: {} - check .gitignore for a rule that overrides the mos block",
+            staged.join(", ")
+        ));
+    }
+    Ok(())
+}
+
+fn evict(dotfiles_dir: &Path, paths: &BTreeSet<String>) -> Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    let mut args = vec!["rm", "--cached", "-r", "--ignore-unmatch", "--"];
+    args.extend(paths.iter().map(String::as_str));
+    git(&args, dotfiles_dir)
+}
+
+/// Files in the git index at or under any of `paths`.
+fn staged_files(dotfiles_dir: &Path, paths: &BTreeSet<String>) -> Result<Vec<String>> {
+    // Without a path, `git ls-files` lists the whole index.
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let out = Command::new("git")
+        .args(["ls-files", "--"])
+        .args(paths)
+        .current_dir(dotfiles_dir)
+        .output()
+        .map_err(|e| eyre!("failed to run git command: {}", e))?;
+    if !out.status.success() {
+        return Err(eyre!(
+            "git ls-files failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .map(str::to_string)
+        .collect())
+}
+
 const BLOCK_START: &str = "# >>> managed by mos, do not edit >>>";
 const BLOCK_END: &str = "# <<< managed by mos <<<";
 
-/// Sync .gitignore and git index with tracked settings.
+/// Updates the mos block in .gitignore and returns the untracked paths.
 /// Iterates all profiles and all modules so the result is correct regardless
 /// of which profile is currently active on this machine.
-fn reconcile_gitignore(dotfiles_dir: &Path, config: &Config) -> Result<()> {
+fn reconcile_gitignore(dotfiles_dir: &Path, config: &Config) -> Result<BTreeSet<String>> {
     let mut tracked = BTreeSet::new();
     let mut untracked = BTreeSet::new();
-    let mut evict = BTreeSet::new();
+    let mut untracked_paths = BTreeSet::new();
 
     for (profile_name, profile) in &config.profiles {
         let profile_path = format!("profiles/{}", profile_name);
         let profile_pattern = format!("{}/", profile_path);
         if !profile.tracked {
             untracked.insert(profile_pattern);
-            evict.insert(profile_path);
+            untracked_paths.insert(profile_path);
             continue;
         }
         tracked.insert(profile_pattern);
@@ -154,7 +204,7 @@ fn reconcile_gitignore(dotfiles_dir: &Path, config: &Config) -> Result<()> {
             let path = format!("{}/{}", profile_path, source_path(config, &module_name));
             if profile.untracked.contains(&module_name) {
                 untracked.insert(path.clone());
-                evict.insert(path);
+                untracked_paths.insert(path);
             } else {
                 tracked.insert(path);
             }
@@ -171,7 +221,7 @@ fn reconcile_gitignore(dotfiles_dir: &Path, config: &Config) -> Result<()> {
         untracked.extend(patterns);
         for root in config.layer_roots()? {
             let layer = root.strip_prefix(dotfiles_dir)?;
-            evict.insert(format!("{}/{}", layer.display(), source));
+            untracked_paths.insert(format!("{}/{}", layer.display(), source));
         }
     }
 
@@ -194,12 +244,7 @@ fn reconcile_gitignore(dotfiles_dir: &Path, config: &Config) -> Result<()> {
         std::fs::write(&gitignore_path, updated)?;
     }
 
-    if evict.is_empty() {
-        return Ok(());
-    }
-    let mut args = vec!["rm", "--cached", "-r", "--ignore-unmatch", "--"];
-    args.extend(evict.iter().map(String::as_str));
-    git(&args, dotfiles_dir)
+    Ok(untracked_paths)
 }
 
 /// The module's source as git spells it: no leading `./` or trailing slash, which
@@ -272,6 +317,11 @@ fn git(args: &[&str], dir: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
+    /// Every file in the git index.
+    fn index(dir: &Path) -> Vec<String> {
+        staged_files(dir, &BTreeSet::from([".".to_string()])).unwrap()
+    }
+
     #[test]
     fn only_untracked_modules_stay_out_of_the_index() {
         let dir = std::env::temp_dir().join(format!("mos-sync-test-{}", std::process::id()));
@@ -309,31 +359,81 @@ untracked = {untracked}
 "#
             );
             let config = Config::load_from_str(&config, dir.clone()).unwrap();
-            reconcile_gitignore(&dir, &config).unwrap();
-            git(&["add", "-A"], &dir).unwrap();
-            let out = Command::new("git")
-                .args(["ls-files"])
-                .current_dir(&dir)
-                .output()
-                .unwrap();
-            String::from_utf8(out.stdout).unwrap()
+            stage(&dir, &config).unwrap();
+            index(&dir)
         };
 
-        let everything = ".gitignore\nbase/shell/local.env\nprofiles/work/dangling\nprofiles/work/shell/.zshrc\nprofiles/work/shell/local.env\nprofiles/work/ssh/config\n";
+        let everything = [
+            ".gitignore",
+            "base/shell/local.env",
+            "profiles/work/dangling",
+            "profiles/work/shell/.zshrc",
+            "profiles/work/shell/local.env",
+            "profiles/work/ssh/config",
+        ];
         assert_eq!(staged("[]", true), everything);
         assert_eq!(
             staged(r#"["local", "ssh", "dangling"]"#, true),
-            ".gitignore\nbase/shell/local.env\nprofiles/work/shell/.zshrc\n"
+            [
+                ".gitignore",
+                "base/shell/local.env",
+                "profiles/work/shell/.zshrc"
+            ]
         );
         assert_eq!(
             staged("[]", false),
-            ".gitignore\nprofiles/work/dangling\nprofiles/work/shell/.zshrc\nprofiles/work/ssh/config\n"
+            [
+                ".gitignore",
+                "profiles/work/dangling",
+                "profiles/work/shell/.zshrc",
+                "profiles/work/ssh/config"
+            ]
         );
         assert_eq!(staged("[]", true), everything);
         assert_eq!(
             std::fs::read_to_string(dir.join(".gitignore")).unwrap(),
             "base/.env\n"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn staging_stops_when_an_ignore_rule_does_not_apply() {
+        let dir = std::env::temp_dir().join(format!("mos-sync-leak-{}", std::process::id()));
+
+        for (case, source) in [
+            ("negation", "shell/local.env"),
+            ("symlink", "shell/local.env"),
+            ("dot", "shell/./local.env"),
+        ] {
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("base/shell")).unwrap();
+            std::fs::write(dir.join("base/shell/local.env"), "").unwrap();
+            git(&["init", "-q"], &dir).unwrap();
+            match case {
+                "negation" => std::fs::write(
+                    dir.join(".gitignore"),
+                    format!("{BLOCK_START}\nbase/x\n{BLOCK_END}\n!base/shell/local.env\n"),
+                )
+                .unwrap(),
+                "symlink" => {
+                    std::fs::write(dir.join("ignore"), "").unwrap();
+                    std::os::unix::fs::symlink("ignore", dir.join(".gitignore")).unwrap();
+                }
+                _ => {}
+            }
+
+            let config = format!("[modules.local]\nsource = \"{source}\"\ntracked = false\n");
+            let config = Config::load_from_str(&config, dir.clone()).unwrap();
+            let err = stage(&dir, &config).unwrap_err().to_string();
+
+            assert!(err.contains("base/shell/local.env"), "{case}: {err}");
+            assert!(
+                !index(&dir).contains(&"base/shell/local.env".to_string()),
+                "{case}: still staged"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }
