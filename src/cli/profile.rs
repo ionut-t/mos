@@ -76,7 +76,7 @@ impl SwitchCommand {
     pub fn run(&self, config_path: &Path) -> Result<()> {
         let config = Config::load(config_path)?;
         let mut state = State::load()?;
-        let hostname = host::detect_hostname();
+        let hostname = host::detect_hostname()?;
 
         if !config.profiles.contains_key(&self.name) {
             eyre::bail!("profile '{}' does not exist", self.name);

@@ -25,7 +25,7 @@ impl LinkCommand {
     pub fn run(&self, config_path: &Path) -> Result<()> {
         let config = Config::load(config_path)?;
         let mut state = State::load()?;
-        let hostname = detect_hostname();
+        let hostname = detect_hostname()?;
         let os = detect_os();
 
         state.hostname = hostname.clone();

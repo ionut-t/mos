@@ -154,7 +154,7 @@ fn load_context(config_path: &Path, module: Option<String>) -> Result<Context> {
     let os = host::detect_os();
     let pkg_manager = config
         .hosts
-        .get(&host::detect_hostname())
+        .get(&host::detect_hostname()?)
         .and_then(|h| h.package_manager.clone())
         .or_else(|| host::detect_package_manager(&os));
 

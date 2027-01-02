@@ -52,10 +52,10 @@ impl SyncCommand {
 }
 
 fn pull(config: &Config, dotfiles_dir: &Path, mut state: State) -> Result<()> {
+    let hostname = detect_hostname()?;
+
     ui::step("Pulling latest changes...");
     git(&["pull"], dotfiles_dir)?;
-
-    let hostname = detect_hostname();
 
     let profile_name = match state.active_profile.clone() {
         Some(p) => p,

@@ -18,7 +18,7 @@ impl StatusCommand {
     pub fn run(&self, config_path: &Path) -> Result<()> {
         let config = Config::load(config_path)?;
         let state = State::load()?;
-        let hostname = detect_hostname();
+        let hostname = detect_hostname()?;
         let os = detect_os();
 
         println!("{} {}", "Hostname:".bold(), hostname);
