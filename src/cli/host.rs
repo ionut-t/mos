@@ -46,7 +46,7 @@ impl RegisterCommand {
         let config = Config::load(config_path)?;
         let theme = ColorfulTheme::default();
 
-        let detected_hostname = host::detect_hostname();
+        let detected_hostname = host::detect_hostname()?;
         let hostname: String = dialoguer::Input::with_theme(&theme)
             .with_prompt("Hostname")
             .default(detected_hostname.clone())
@@ -137,7 +137,7 @@ pub struct InfoCommand;
 impl InfoCommand {
     pub fn run(&self, config_path: &std::path::Path) -> Result<()> {
         let config = Config::load(config_path)?;
-        let hostname = host::detect_hostname();
+        let hostname = host::detect_hostname()?;
 
         let host = config.hosts.get(&hostname).ok_or_else(|| {
             eyre::eyre!(

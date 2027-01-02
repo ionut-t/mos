@@ -56,6 +56,8 @@ mos deps upgrade [module]     # upgrade installed dependencies
 
 `[settings]` and `[hosts]` are optional: `dotfiles_dir` defaults to the directory containing `mos.toml`, and `package_manager` is auto-detected.
 
+The `[hosts]` entry and the `hosts/<hostname>/` layer are picked by the machine's hostname. Set the `MOS_HOSTNAME` environment variable to use a different name; it must be a single directory name.
+
 Modules default to `source = "<name>"` and `target = "~/.config/<name>"`. Directories under `base/` (or `profiles/*/` / `hosts/*/`) don't need a `[modules.*]` entry unless they override `source`/`target`, restrict `os`, or declare `deps`.
 
 ```toml
